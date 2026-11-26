@@ -66,6 +66,8 @@ services:
       # Used to confirm the settlement behind every catalog entry.
       HORIZON_URL: ${HORIZON_URL:-https://horizon-testnet.stellar.org}
       BAZAAR_BASE_URL: ${BAZAAR_BASE_URL:-http://localhost:3001}
+      CHECKOUT_OFFER_SOURCE: ${CHECKOUT_OFFER_SOURCE:-}
+      CHECKOUT_OFFER_SOURCES: ${CHECKOUT_OFFER_SOURCES:-}
 
       # HTTP listings are fetched asynchronously and must reproduce their 402
       # terms. The explicit map preserves the public URL as catalog identity
@@ -209,7 +211,26 @@ services:
       PROVIDER_OBSERVER_TOKEN: ${BAZAAR_INTERNAL_TOKEN:-}
       GATEWAY_MANAGEMENT_TOKEN: ${GATEWAY_MANAGEMENT_TOKEN:-}
       BAZAAR_URL: http://bazaar:3001
+      CHECKOUT_ENABLED: ${CHECKOUT_ENABLED:-false}
+      CHECKOUT_BASE_URL: ${CHECKOUT_BASE_URL:-http://localhost:3005}
+      CHECKOUT_DATABASE_URL: ${CHECKOUT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/veridex_bazaar}
+      CHECKOUT_MERCHANT_ID: ${CHECKOUT_MERCHANT_ID:-pilot-merchant}
+      CHECKOUT_PILOT_TOKEN: ${CHECKOUT_PILOT_TOKEN:-}
+      CHECKOUT_MERCHANT_TOKEN: ${CHECKOUT_MERCHANT_TOKEN:-}
+      CHECKOUT_TOKEN_SECRET: ${CHECKOUT_TOKEN_SECRET:-}
+      CHECKOUT_SELLER_ADDRESS: ${CHECKOUT_SELLER_ADDRESS:-${SELLER_ADDRESS}}
+      CHECKOUT_STRIPE_ACCOUNT: ${CHECKOUT_STRIPE_ACCOUNT:-}
+      CHECKOUT_STRIPE_MODE: ${CHECKOUT_STRIPE_MODE:-connect}
+      CHECKOUT_STRIPE_SECRET_KEY: ${CHECKOUT_STRIPE_SECRET_KEY:-}
+      CHECKOUT_STRIPE_WEBHOOK_SECRET: ${CHECKOUT_STRIPE_WEBHOOK_SECRET:-}
+      CHECKOUT_STELLAR_RPC_URL: ${CHECKOUT_STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      CHECKOUT_USD_CENTS: ${CHECKOUT_USD_CENTS:-500}
+      CHECKOUT_USDC_ATOMIC: ${CHECKOUT_USDC_ATOMIC:-50000000}
+      CHECKOUT_OFFER_VERSION: ${CHECKOUT_OFFER_VERSION:-v1}
+      CHECKOUT_DATA_JSON: ${CHECKOUT_DATA_JSON:-}
     depends_on:
+      postgres:
+        condition: service_healthy
       facilitator:
         condition: service_healthy
       demo-server:
@@ -257,6 +278,7 @@ services:
       dockerfile: Dockerfile
     environment:
       BAZAAR_URL: http://bazaar:3001
+      MCP_CHECKOUT_OFFERS_ENABLED: ${CHECKOUT_ENABLED:-false}
       FACILITATOR_URL: http://facilitator:3002
       STELLAR_NETWORK: testnet
       MCP_MAX_SPEND_AMOUNT_STROOPS: ${MCP_MAX_SPEND_AMOUNT_STROOPS:-10000000}

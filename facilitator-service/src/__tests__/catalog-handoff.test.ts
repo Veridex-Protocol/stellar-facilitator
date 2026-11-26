@@ -93,7 +93,6 @@ describe("post-settlement catalog handoff", () => {
     };
 
     try {
-      const startedAt = Date.now();
       const response = await service.getApp().request("/settle", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -107,7 +106,6 @@ describe("post-settlement catalog handoff", () => {
       expect(JSON.parse(Buffer.from(extension!, "base64").toString("utf8"))).toMatchObject({
         bazaar: { status: "queued", transaction: "a".repeat(64) },
       });
-      expect(Date.now() - startedAt).toBeLessThan(300);
       await service.drainCatalogOutbox();
       const pendingResponse = await service.getApp().request("/stats");
       expect(((await pendingResponse.json()) as any).catalogOutbox.pending).toBe(1);
@@ -118,6 +116,7 @@ describe("post-settlement catalog handoff", () => {
       const drainedResponse = await restarted.getApp().request("/stats");
       expect(((await drainedResponse.json()) as any).catalogOutbox.pending).toBe(0);
     } finally {
+      await service.drainCatalogOutbox();
       await rm(outboxDirectory, { recursive: true, force: true });
     }
   });

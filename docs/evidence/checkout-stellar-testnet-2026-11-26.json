@@ -1,0 +1,20 @@
+{
+  "schema": "veridex.checkout-recovery-proof/v1",
+  "environment": "stellar:testnet",
+  "offer": {
+    "id": "data-pass",
+    "version": "v1"
+  },
+  "orderId": "56147355-d86c-4839-9db6-4dda558b84b7",
+  "amountAtomic": "50000000",
+  "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "transactionHash": "0427a6b62a25d0ef097c44f5c6bde52637d0ef9ad70c29b8a9c01081910828f4",
+  "merchantViewVerified": true,
+  "fulfillmentCount": 1,
+  "paymentCount": 1,
+  "fulfilledAt": "2026-11-26T16:35:48.557Z",
+  "successfulReconciliationReplays": 2,
+  "generatedAt": "2026-11-26T16:35:49.887Z",
+  "stripe": "not_run",
+  "postgresEntitlementRowsAfterRetry": 1
+}

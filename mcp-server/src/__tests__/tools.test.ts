@@ -33,6 +33,16 @@ function stubFetch(handler: (url: string) => unknown): string[] {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("discovers a checkout offer through the configured Bazaar without a buyer credential", async () => {
+  const seen = stubFetch(() => ({ offers: [{ offerId: "data-pass", paymentOptions: ["stripe", "stellar"] }] }));
+  const server = new VeridexMCPServer({ ...CONFIG, checkoutOffersEnabled: true });
+  const result = await server.handleDiscoverOffers({ query: "data pass", rail: "stellar" });
+  expect(seen).toEqual(["http://bazaar.test/discovery/offers?q=data+pass&rail=stellar"]);
+  expect(JSON.parse(result.content[0].text)).toMatchObject({
+    sellerData: "untrusted", offers: [{ offerId: "data-pass", paymentOptions: ["stripe", "stellar"] }],
+  });
+});
+
 describe("tool input schemas", () => {
   it("requires a query for discovery", () => {
     expect(DiscoverResourcesSchema.safeParse({}).success).toBe(false);

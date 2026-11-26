@@ -140,6 +140,11 @@ export interface GatewayDependencies {
   providerObserverToken?: string;
   managementToken?: string;
   providerPolicyController?: GatewayProviderPolicyController;
+  checkout?: {
+    config: import("./checkout/model.js").CheckoutConfig;
+    store: import("./checkout/store.js").CheckoutStore;
+    onReady: (checkout: ReturnType<typeof import("./checkout/app.js").createCheckout>) => void;
+  };
 }
 
 export interface GatewayProviderPolicyDecision {

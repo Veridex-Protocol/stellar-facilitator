@@ -1,0 +1,28 @@
+# Checkout development overlay. Keep all published ports on loopback.
+services:
+  bazaar:
+    ports: !override
+      - "127.0.0.1:${BAZAAR_HOST_PORT:-3001}:3001"
+      - "127.0.0.1:${BAZAAR_P2P_HOST_PORT:-4001}:4001"
+      - "127.0.0.1:${BAZAAR_P2P_WS_HOST_PORT:-4002}:4002"
+    environment:
+      CHECKOUT_OFFER_SOURCE: ${CHECKOUT_OFFER_SOURCE:-http://gateway:3005}
+  facilitator:
+    ports: !override
+      - "127.0.0.1:${FACILITATOR_HOST_PORT:-3002}:3002"
+  demo-server:
+    ports: !override
+      - "127.0.0.1:${DEMO_SERVER_HOST_PORT:-3003}:3003"
+  gateway:
+    ports: !override
+      - "127.0.0.1:${GATEWAY_HOST_PORT:-3005}:3005"
+    environment:
+      CHECKOUT_ENABLED: "true"
+      CHECKOUT_STRIPE_MODE: ${CHECKOUT_STRIPE_MODE:-disabled}
+      CHECKOUT_BASE_URL: ${CHECKOUT_BASE_URL:-http://localhost:3005}
+  playground:
+    ports: !override
+      - "127.0.0.1:${PLAYGROUND_HOST_PORT:-3004}:3004"
+  mcp-server:
+    environment:
+      MCP_CHECKOUT_OFFERS_ENABLED: "true"
