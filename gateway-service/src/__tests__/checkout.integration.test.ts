@@ -158,6 +158,14 @@ describe.skipIf(!dbUrl)("checkout with PostgreSQL", () => {
     expect((await request(key, { ...args, rail: "stellar" })).status).toBe(409);
     const headers = access(order.buyerToken);
     expect((await live.app.request("/orders/" + order.orderId)).status).toBe(401);
+    const merchantHeaders = access(config.merchantToken);
+    const merchantPath = "/merchant/orders/" + order.orderId;
+    const issueInvoice = (branding: Record<string, unknown> = { title: "Sales invoice", brand: "<script>Brand</script>", layout: "compact" }) =>
+      live.app.request(merchantPath + "/invoice", {
+        method: "POST", headers: { ...merchantHeaders, ...json },
+        body: JSON.stringify({ issuer: { name: "Fixture Merchant" }, buyer: { name: "Fixture Buyer" }, branding }),
+      });
+    expect((await issueInvoice()).status).toBe(409);
     const handoff = await live.app.request("/orders/" + order.orderId + "/stripe", { method: "POST", headers });
     expect(await handoff.json()).toEqual({ checkoutUrl: sessionFixture.url });
     expect((await live.app.request("/orders/" + order.orderId + "/rail", {
@@ -213,6 +221,32 @@ describe.skipIf(!dbUrl)("checkout with PostgreSQL", () => {
       method: "POST", headers: access(config.merchantToken),
     });
     expect(await refresh.json()).toMatchObject({ fulfilledAt: view.fulfilledAt, fulfillmentCount: 1 });
+    const issued = await Promise.all([issueInvoice(), issueInvoice()]);
+    expect(issued.map(({ status }) => status)).toEqual([200, 200]);
+    const originalInvoice = await issued[0].json();
+    expect(await issued[1].json()).toEqual(originalInvoice);
+    expect(await (await issueInvoice({ title: "New template" })).json()).toEqual(originalInvoice);
+    expect(originalInvoice).toMatchObject({
+      schemaVersion: "veridex.checkout.document/v1", kind: "invoice", status: "paid",
+      payment: { rail: "stripe", reference: sessionId }, totals: [{ currency: "USD", amount: "500", decimals: 2 }],
+      lineItems: [{ sku: "data-pass", total: { currency: "USD", amount: "500", decimals: 2 } }],
+    });
+    expect(originalInvoice).not.toHaveProperty("entitlement");
+    expect(originalInvoice).not.toHaveProperty("checkoutUrl");
+    const buyerPath = "/orders/" + order.orderId + "/invoices";
+    const originalDocumentPath = buyerPath + "/" + originalInvoice.id;
+    expect((await live.app.request(originalDocumentPath)).status).toBe(401);
+    const html = await live.app.request(originalDocumentPath + "?format=html", { headers });
+    expect(html.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    const originalMarkup = await html.text();
+    expect(originalMarkup).toContain("5.00 USD");
+    expect(originalMarkup).toContain("&lt;script&gt;Brand&lt;/script&gt;");
+    expect(originalMarkup).not.toContain("<script>");
+    const other = await newOrder("stellar");
+    expect((await live.app.request("/orders/" + other.orderId + "/invoices/" + originalInvoice.id, {
+      headers: access(other.buyerToken),
+    })).status).toBe(404);
+
     const { latest_charge } = sessionFixture.payment_intent as { latest_charge: Record<string, unknown> };
     Object.assign(latest_charge, { id: "ch_fixture", amount_refunded: 130 });
     const refundRequests = await Promise.all([0, 1].map(() => live.app.request(
@@ -223,6 +257,21 @@ describe.skipIf(!dbUrl)("checkout with PostgreSQL", () => {
       expect(await request.json()).toMatchObject({ refundedAmountCents: "100", fulfilledAt: view.fulfilledAt, fulfillmentCount: 1 });
     }
     expect((await pool.query("SELECT count(*) FROM checkout_stripe_refunds WHERE order_id=$1", [order.orderId])).rows[0].count).toBe("1");
+    const { documents } = await (await runtime().app.request(buyerPath, { headers })).json();
+    expect(documents).toHaveLength(2);
+    expect(documents[0]).toEqual(originalInvoice);
+    expect(documents[1]).toMatchObject({
+      kind: "credit_note", invoiceId: originalInvoice.id, status: "credited",
+      refund: { reference: "re_partial" }, totals: [{ currency: "USD", amount: "100", decimals: 2 }],
+    });
+    const documentPage = await runtime().app.request(buyerPath + "/" + documents[1].id + "?format=html", { headers });
+    const creditMarkup = await documentPage.text();
+    expect(creditMarkup).toContain("1.00 USD");
+    expect(creditMarkup).toContain(originalInvoice.id);
+    expect(creditMarkup).toContain(documents[1].refund.reference);
+    expect(BigInt(documents[0].totals[0].amount) - BigInt(documents[1].totals[0].amount)).toBe(400n);
+    const unchanged = await runtime().app.request(originalDocumentPath + "?format=html", { headers });
+    expect(await unchanged.text()).toBe(originalMarkup);
   });
 
   it("claims Stellar once and recovers the original authorization after a restart", async () => {
@@ -266,6 +315,18 @@ describe.skipIf(!dbUrl)("checkout with PostgreSQL", () => {
     expect(paid.headers.has("PAYMENT-RESPONSE")).toBe(true);
     expect((await paid.json()).payments).toHaveLength(1);
     expect(settle).toHaveBeenCalledTimes(1);
+    const response = await live.app.request("/merchant/orders/" + order.orderId + "/invoice", {
+      method: "POST", headers: { ...access(config.merchantToken), ...json },
+      body: JSON.stringify({ issuer: { name: "Stellar Fixture Merchant" } }),
+    });
+    expect(response.status).toBe(200);
+    const invoice = await response.json();
+    expect(invoice).toMatchObject({
+      payment: { rail: "stellar", network: "stellar:testnet", reference: paidHash },
+      totals: [{ currency: "USDC", amount: "50000000", decimals: 7 }],
+    });
+    const view = await live.app.request("/orders/" + order.orderId + "/invoices/" + invoice.id + "?format=html", { headers });
+    expect(await view.text()).toContain("5.0000000 USDC");
   });
 
   it("recovers a lost hash from a persisted cursor and converges after parallel worker and client retries", async () => {
