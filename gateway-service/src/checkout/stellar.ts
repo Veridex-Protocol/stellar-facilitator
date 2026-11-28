@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Address, FeeBumpTransaction, Networks, scValToNative, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
+import { Address, FeeBumpTransaction, Networks, nativeToScVal, scValToNative, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
 import type { x402ResourceServer } from "@x402/core/server";
 import type { PaymentPayload } from "@x402/core/types";
 import { CheckoutError, type Attempt, type Order, type PaymentProof, type Terms } from "./model.js";
@@ -34,7 +34,7 @@ export function exactAuthorization(envelope: string | xdr.TransactionEnvelope, t
 }
 
 export class StellarCheckout {
-  constructor(readonly resourceServer: x402ResourceServer, private readonly ledger: Pick<rpc.Server, "getTransaction">) {}
+  constructor(readonly resourceServer: x402ResourceServer, private readonly ledger: Pick<rpc.Server, "getTransaction" | "getLatestLedger" | "getHealth" | "getEvents">) {}
 
   async challenge(order: Order, attempt: Attempt) {
     const terms = order.quote.options.stellar;
@@ -64,13 +64,78 @@ export class StellarCheckout {
     const authorization = exactAuthorization(payload.payload.transaction, order.quote.options.stellar);
     const verified = await this.resourceServer.verifyPayment(payload, requirements);
     if (!verified.isValid || verified.payer !== authorization.payer) throw new CheckoutError("stellar_verification_failed", 400);
-    return { ...authorization, requirements };
+    const { sequence } = await this.ledger.getLatestLedger();
+    if (!Number.isSafeInteger(sequence) || sequence <= 0 || sequence > 2_147_483_647) {
+      throw new CheckoutError("stellar_recovery_anchor_unavailable", 503);
+    }
+    return { ...authorization, requirements, scanLedger: sequence };
+  }
+
+  async recover(order: Order, attempt: Attempt): Promise<{
+    proof?: PaymentProof;
+    progress?: { ledger: number; cursor: string | null; reason?: string };
+  }> {
+    const { scanLedger, scanCursor, payer } = attempt;
+    if (scanLedger === null || !payer) return {};
+    const stalled = (reason: string) => ({ progress: { ledger: scanLedger, cursor: scanCursor, reason } });
+    if (attempt.startedAt && Date.now() - attempt.startedAt.getTime() > 24 * 60 * 60_000) {
+      return stalled("automatic_recovery_window_elapsed");
+    }
+    const health = await this.ledger.getHealth();
+    if (health.oldestLedger > scanLedger) return stalled("rpc_history_no_longer_retained");
+    if (health.latestLedger < scanLedger) return {};
+    const terms = order.quote.options.stellar;
+    const endLedger = Math.min(scanLedger + 256, health.latestLedger + 1);
+    const limit = 8;
+    const filters: rpc.Api.EventFilter[] = [{
+      type: "contract",
+      contractIds: [terms.asset],
+      topics: [[
+        nativeToScVal("transfer", { type: "symbol" }).toXDR("base64"),
+        Address.fromString(payer).toScVal().toXDR("base64"),
+        Address.fromString(terms.payTo).toScVal().toXDR("base64"),
+        "**",
+      ]],
+    }];
+    const page = await this.ledger.getEvents(scanCursor
+      ? { cursor: scanCursor, filters, limit }
+      : { startLedger: scanLedger, endLedger, filters, limit });
+    if (page.oldestLedger > scanLedger) return stalled("rpc_history_no_longer_retained");
+
+    for (const reference of new Set(page.events.map((event) => event.txHash.toLowerCase()))) {
+      const tx = await this.ledger.getTransaction(reference);
+      // An event can be visible before the full receipt. Revisit this page.
+      if (tx.status === rpc.Api.GetTransactionStatus.NOT_FOUND) return {};
+      if (tx.status !== rpc.Api.GetTransactionStatus.SUCCESS) continue;
+      let auth;
+      try {
+        auth = exactAuthorization(tx.envelopeXdr, terms, true);
+      } catch {
+        continue;
+      }
+      if (auth.payer === payer && auth.authorizationId === attempt.authorizationId) {
+        return { proof: this.verifiedProof(order, attempt, reference, tx) };
+      }
+    }
+    if (page.events.length >= limit) {
+      if (!page.cursor || page.cursor === scanCursor) throw new CheckoutError("stellar_recovery_cursor_stalled", 502);
+      return { progress: { ledger: Math.max(scanLedger, page.events.at(-1)!.ledger), cursor: page.cursor } };
+    }
+    // A partial page exhausts the requested range. Keep its last ledger as
+    // overlap to handle RPC replicas indexing at different speeds.
+    const lastScanned = Math.min(scanCursor ? health.latestLedger : endLedger - 1, page.latestLedger);
+    return { progress: { ledger: Math.max(scanLedger, lastScanned), cursor: null } };
   }
 
   async inspect(order: Order, attempt: Attempt, reference: string): Promise<PaymentProof | undefined> {
     if (!stellarHash.test(reference)) throw new CheckoutError("invalid_stellar_hash", 400);
     const tx = await this.ledger.getTransaction(reference);
     if (tx.status !== rpc.Api.GetTransactionStatus.SUCCESS) return;
+    return this.verifiedProof(order, attempt, reference, tx);
+  }
+
+  private verifiedProof(order: Order, attempt: Attempt, reference: string, tx: rpc.Api.GetSuccessfulTransactionResponse): PaymentProof {
+    if (!stellarHash.test(reference)) throw new CheckoutError("invalid_stellar_hash", 400);
     const terms = order.quote.options.stellar;
     const auth = exactAuthorization(tx.envelopeXdr, terms, true);
     // RPC serializes its int64 ledger timestamp as a string despite the SDK's number type.

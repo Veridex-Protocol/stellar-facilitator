@@ -18,7 +18,7 @@ const uuid = z.uuid();
 
 export function createCheckout(config: CheckoutConfig, store: CheckoutStore, resourceServer: x402ResourceServer, options: {
   stripeFetch?: typeof fetch;
-  ledger?: Pick<rpc.Server, "getTransaction">;
+  ledger?: Pick<rpc.Server, "getTransaction" | "getLatestLedger" | "getHealth" | "getEvents">;
 } = {}) {
   const app = new Hono();
   const stripe = config.stripe && new StripeCheckout(config.stripe.key, options.stripeFetch);
@@ -231,9 +231,27 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
     c.header("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + nonce + "'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     return c.html(merchantPage(nonce));
   });
-  app.get("/merchant/orders", async (c) => {
+  const merchantFilters = z.object({
+    q: z.string().trim().min(1).max(160).optional(),
+    before: z.uuid().optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(30),
+  });
+  const merchantList = async (c: Context, queue = false) => {
     requireToken(c, config.merchantToken);
-    return c.json({ orders: await store.recentOrders(config.offer.merchantId) });
+    const filters = merchantFilters.safeParse(c.req.query());
+    if (!filters.success) throw new CheckoutError("invalid_merchant_filters", 400);
+    const q = filters.data.q;
+    return c.json(await store.merchantOrders(config.offer.merchantId, {
+      ...filters.data,
+      q: q && (stellarHash.test(q.toLowerCase()) || uuid.safeParse(q).success) ? q.toLowerCase() : q,
+      queue,
+    }));
+  };
+  app.get("/merchant/orders", (c) => merchantList(c));
+  app.get("/merchant/reconciliation", (c) => merchantList(c, true));
+  app.get("/merchant/orders/:id", async (c) => {
+    requireToken(c, config.merchantToken);
+    return c.json(await store.merchantTimeline(config.offer.merchantId, readId(c.req.param("id"))));
   });
   app.post("/merchant/orders/:id/refresh-stripe", async (c) => {
     requireToken(c, config.merchantToken);
@@ -241,6 +259,7 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
     assertMerchant(order);
     const attempt = await store.getAttempt(order.activeAttemptId);
     if (attempt.rail !== "stripe" || !attempt.reference) throw new CheckoutError("stripe_attempt_not_started", 409);
+    await store.recordMerchantRecheck(attempt, "refresh_stripe");
     await inspectStripe(order, attempt, attempt.reference, true);
     return c.json(await store.view(order.id, true));
   });
@@ -251,10 +270,10 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
     assertMerchant(order);
     if (attempt.rail !== "stellar" || !attempt.authorizationId) throw new CheckoutError("stellar_attempt_not_started", 409);
     const { transactionHash } = await json(c, hashInput);
+    await store.recordMerchantRecheck(attempt, "link_stellar_transaction");
     const proof = await stellar.inspect(order, attempt, transactionHash);
     if (!proof) throw new CheckoutError("stellar_transaction_unconfirmed", 409);
-    await store.bindReference(attempt, transactionHash);
-    await store.recordPayment(attempt, proof);
+    await store.recordPayment(attempt, proof, true);
     return c.json(await store.view(order.id, true));
   });
 
@@ -273,17 +292,24 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
     try {
       await store.fulfill();
       await store.markInterruptedStellarAttempts();
-      await Promise.all((await store.dueAttempts()).map(async (attempt) => {
+      await Promise.all((await store.dueAttempts(config.offer.merchantId)).map(async (attempt) => {
         try {
           const order = await store.order(attempt.orderId);
-          const reference = attempt.reference!;
+          const reference = attempt.reference;
           if (order.quote.merchantId !== config.offer.merchantId) return;
-          if (attempt.rail === "stripe") await inspectStripe(order, attempt, reference);
+          if (!reference) {
+            const recovered = await stellar.recover(order, attempt);
+            if (recovered.proof) await store.recordPayment(attempt, recovered.proof, true);
+            else if (recovered.progress) await store.advanceStellarScan(attempt, recovered.progress);
+          } else if (attempt.rail === "stripe") await inspectStripe(order, attempt, reference);
           else {
             const proof = await stellar.inspect(order, attempt, reference);
             if (proof) await store.recordPayment(attempt, proof);
           }
         } catch (error) {
+          if (attempt.rail === "stellar" && !attempt.reference) {
+            await store.noteStellarScanError(attempt.id).catch(report);
+          }
           report(error);
         }
       }));

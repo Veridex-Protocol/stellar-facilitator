@@ -29,6 +29,22 @@ CREATE TABLE IF NOT EXISTS checkout_attempts (
   check_after timestamptz NOT NULL DEFAULT now(),
   UNIQUE (rail, reference)
 );
+ALTER TABLE checkout_attempts
+  ADD COLUMN IF NOT EXISTS scan_ledger integer,
+  ADD COLUMN IF NOT EXISTS scan_cursor text,
+  ADD COLUMN IF NOT EXISTS recovery_reason text,
+  ADD COLUMN IF NOT EXISTS recovery_error text,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz,
+  ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+ALTER TABLE checkout_attempts ALTER COLUMN created_at SET DEFAULT now();
+CREATE INDEX IF NOT EXISTS checkout_attempts_reconciliation_due
+  ON checkout_attempts(check_after,id) WHERE state IN ('pending','unknown');
+CREATE TABLE IF NOT EXISTS checkout_reconciliation_actions (
+  id uuid PRIMARY KEY,
+  attempt_id uuid NOT NULL REFERENCES checkout_attempts(id),
+  action text NOT NULL CHECK (action IN ('refresh_stripe','link_stellar_transaction')),
+  occurred_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS checkout_payments (
   rail text NOT NULL,
   reference text NOT NULL,
@@ -65,7 +81,7 @@ interface LockedOrder extends Order {
 }
 
 const orderColumns = 'id, quote, attribution_id AS "attributionId", request_rail AS "requestRail", request_referral AS "requestReferral", active_attempt_id AS "activeAttemptId", accepted_attempt_id AS "acceptedAttemptId"';
-const attemptColumns = 'id, order_id AS "orderId", rail, state, reference, authorization_id AS "authorizationId", payer, checkout_url AS "checkoutUrl", started_at AS "startedAt"';
+const attemptColumns = 'id, order_id AS "orderId", rail, state, reference, authorization_id AS "authorizationId", payer, checkout_url AS "checkoutUrl", started_at AS "startedAt", scan_ledger AS "scanLedger", scan_cursor AS "scanCursor", recovery_reason AS "recoveryReason"';
 
 export class CheckoutStore {
   constructor(private readonly pool: Pool) {}
@@ -159,7 +175,7 @@ export class CheckoutStore {
       const attempt = await this.getAttempt(order.activeAttemptId, db);
       if (attempt.rail === rail) return attempt;
       this.assertOpen(order, attempt);
-      await db.query("UPDATE checkout_attempts SET state='closed' WHERE id=$1", [attempt.id]);
+      await db.query("UPDATE checkout_attempts SET state='closed', closed_at=now() WHERE id=$1", [attempt.id]);
       const next = await this.insertAttempt(db, order.id, randomUUID(), rail);
       await db.query("UPDATE checkout_orders SET active_attempt_id=$1 WHERE id=$2", [next.id, order.id]);
       return next;
@@ -173,16 +189,16 @@ export class CheckoutStore {
     if (Date.parse(order.quote.expiresAt) <= Date.now()) throw new CheckoutError("quote_expired", 409);
   }
 
-  async claim(orderId: string, attemptId: string, stellar?: { authorizationId: string; payer: string }) {
+  async claim(orderId: string, attemptId: string, stellar?: { authorizationId: string; payer: string; scanLedger?: number }) {
     return this.transaction(async (db) => {
       const order = await this.order(orderId, db, true);
       const attempt = await this.getAttempt(attemptId, db);
       this.assertOpen(order, attempt);
       if (attempt.rail !== (stellar ? "stellar" : "stripe")) throw new CheckoutError("wrong_rail", 409);
       const { rows } = await db.query<Attempt>(`
-        UPDATE checkout_attempts SET state='pending', started_at=now(), authorization_id=$2, payer=$3
+        UPDATE checkout_attempts SET state='pending', started_at=now(), authorization_id=$2, payer=$3, scan_ledger=$4
         WHERE id=$1 RETURNING ${attemptColumns}
-      `, [attemptId, stellar?.authorizationId ?? null, stellar?.payer ?? null]);
+      `, [attemptId, stellar?.authorizationId ?? null, stellar?.payer ?? null, stellar?.scanLedger ?? null]);
       return rows[0];
     });
   }
@@ -211,17 +227,21 @@ export class CheckoutStore {
 
   async closeExpiredStripeAttempt(attemptId: string) {
     await this.pool.query(`
-      UPDATE checkout_attempts SET state='closed'
+      UPDATE checkout_attempts SET state='closed', closed_at=now()
       WHERE id=$1 AND rail='stripe' AND state IN ('pending','unknown')
     `, [attemptId]);
   }
 
-  async recordPayment(attempt: Attempt, proof: PaymentProof) {
+  async recordPayment(attempt: Attempt, proof: PaymentProof, discoverReference = false) {
     return this.transaction(async (db) => {
       const order = await this.order(attempt.orderId, db, true);
       const current = await this.getAttempt(attempt.id, db);
-      if (current.rail !== proof.rail || !current.startedAt || current.reference !== proof.reference) {
+      if (current.rail !== proof.rail || !current.startedAt || (current.reference !== proof.reference &&
+          !(discoverReference && current.rail === "stellar" && current.reference === null))) {
         throw new CheckoutError("payment_reference_mismatch", 409);
+      }
+      if (current.reference === null) {
+        await db.query("UPDATE checkout_attempts SET reference=$2 WHERE id=$1", [current.id, proof.reference]);
       }
       const eligible = order.activeAttemptId === current.id && !order.acceptedAttemptId &&
         current.state !== "closed" &&
@@ -233,7 +253,7 @@ export class CheckoutStore {
         VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING
       `, [proof.rail, proof.reference, current.id, proof.settledAt, disposition]);
       if (!insert.rowCount) return;
-      await db.query("UPDATE checkout_attempts SET state=$2 WHERE id=$1", [current.id, eligible ? "accepted" : "late"]);
+      await db.query("UPDATE checkout_attempts SET state=$2, recovery_reason=NULL, recovery_error=NULL WHERE id=$1", [current.id, eligible ? "accepted" : "late"]);
       if (eligible) {
         await db.query("UPDATE checkout_orders SET accepted_attempt_id=$1 WHERE id=$2", [current.id, order.id]);
         await db.query("INSERT INTO checkout_fulfillment_jobs (order_id) VALUES ($1)", [order.id]);
@@ -263,17 +283,39 @@ export class CheckoutStore {
     });
   }
 
-  async dueAttempts() {
+  async dueAttempts(merchantId: string) {
     const { rows } = await this.pool.query<Attempt>(`
       WITH due AS (
         SELECT id FROM checkout_attempts
-        WHERE state IN ('pending','unknown') AND reference IS NOT NULL AND check_after <= now()
+        WHERE check_after <= now()
+          AND EXISTS (SELECT 1 FROM checkout_orders o WHERE o.id=order_id AND o.merchant_id=$1)
+          AND (
+          (state IN ('pending','unknown') AND reference IS NOT NULL) OR
+          (state='unknown' AND rail='stellar' AND reference IS NULL AND scan_ledger IS NOT NULL
+            AND recovery_reason IS NULL)
+        )
         ORDER BY check_after LIMIT 10 FOR UPDATE SKIP LOCKED
       )
-      UPDATE checkout_attempts SET check_after=now()+interval '1 minute'
+      UPDATE checkout_attempts SET check_after=now()+interval '2 minutes'
       WHERE id IN (SELECT id FROM due) RETURNING ${attemptColumns}
-    `);
+    `, [merchantId]);
     return rows;
+  }
+
+  async advanceStellarScan(attempt: Attempt, progress: { ledger: number; cursor: string | null; reason?: string }) {
+    await this.pool.query(`
+      UPDATE checkout_attempts SET scan_ledger=$2, scan_cursor=$3, recovery_reason=$4, recovery_error=NULL,
+        check_after=now()+interval '10 seconds'
+      WHERE id=$1 AND state='unknown' AND reference IS NULL AND recovery_reason IS NULL
+        AND scan_ledger=$5 AND scan_cursor IS NOT DISTINCT FROM $6::text
+    `, [attempt.id, progress.ledger, progress.cursor, progress.reason ?? null, attempt.scanLedger, attempt.scanCursor]);
+  }
+
+  async noteStellarScanError(attemptId: string) {
+    await this.pool.query(`
+      UPDATE checkout_attempts SET recovery_error='stellar_rpc_recheck_pending'
+      WHERE id=$1 AND state='unknown' AND reference IS NULL AND recovery_reason IS NULL
+    `, [attemptId]);
   }
 
   async fulfill() {
@@ -316,10 +358,73 @@ export class CheckoutStore {
     return rows[0];
   }
 
-  async recentOrders(merchantId: string) {
-    const { rows } = await this.pool.query<{ id: string }>(`
-      SELECT id FROM checkout_orders WHERE merchant_id=$1 ORDER BY (quote->>'issuedAt') DESC, id LIMIT 30
-    `, [merchantId]);
-    return Promise.all(rows.map(({ id }) => this.view(id, true)));
+  async merchantOrders(merchantId: string, filters: { q?: string; before?: string; limit: number; queue?: boolean }) {
+    const { rows } = await this.pool.query<{ id: string; reason: string | null }>(`
+      SELECT o.id, CASE
+        WHEN a.state='late' THEN 'settlement_needs_review'
+        WHEN a.state IN ('pending','unknown') AND a.reference IS NOT NULL THEN 'provider_confirmation_pending'
+        WHEN a.rail='stellar' AND a.state IN ('pending','unknown') THEN
+          COALESCE(a.recovery_reason, a.recovery_error, CASE WHEN a.scan_ledger IS NULL THEN 'transaction_hash_required'
+            WHEN a.state='pending' THEN 'submission_in_progress' ELSE 'searching_stellar' END)
+        WHEN a.rail='stripe' AND a.state IN ('pending','unknown') THEN 'stripe_session_reference_pending'
+      END AS reason
+      FROM checkout_orders o JOIN checkout_attempts a ON a.id=o.active_attempt_id
+      WHERE o.merchant_id=$1 AND (NOT $4::boolean OR a.state IN ('pending','unknown','late'))
+        AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM checkout_attempts x
+          WHERE x.order_id=o.id AND x.reference=$2)
+          OR o.id::text=$2 OR o.attribution_id::text=$2)
+        AND ($3::uuid IS NULL OR (o.quote->>'issuedAt',o.id) <
+          (SELECT b.quote->>'issuedAt', b.id FROM checkout_orders b WHERE b.id=$3 AND b.merchant_id=$1))
+      ORDER BY o.quote->>'issuedAt' DESC, o.id DESC LIMIT $5
+    `, [merchantId, filters.q ?? null, filters.before ?? null, filters.queue ?? false, filters.limit + 1]);
+    const page = rows.slice(0, filters.limit);
+    return {
+      orders: await Promise.all(page.map(async ({ id, reason }) => ({ ...await this.view(id, true), reconciliationReason: reason }))),
+      nextCursor: rows.length > filters.limit ? page.at(-1)!.id : null,
+    };
+  }
+
+  async merchantTimeline(merchantId: string, orderId: string) {
+    const { rows } = await this.pool.query(`
+      WITH selected AS (SELECT id, quote FROM checkout_orders WHERE id=$1 AND merchant_id=$2),
+      events AS (
+        SELECT (quote->>'issuedAt')::timestamptz AS occurred_at, 0 AS sort_key, id::text AS event_id,
+          jsonb_build_object('type','quote_issued','quoteId',quote->>'quoteId') AS data FROM selected
+        UNION ALL SELECT a.created_at, 1, a.id::text,
+          jsonb_build_object('type','attempt_created','attemptId',a.id,'rail',a.rail)
+          FROM checkout_attempts a JOIN selected o ON o.id=a.order_id WHERE a.created_at IS NOT NULL
+        UNION ALL SELECT a.closed_at, 2, a.id::text,
+          jsonb_build_object('type','attempt_closed','attemptId',a.id,'rail',a.rail)
+          FROM checkout_attempts a JOIN selected o ON o.id=a.order_id WHERE a.closed_at IS NOT NULL
+        UNION ALL SELECT a.started_at, 3, a.id::text,
+          jsonb_build_object('type','payment_started','attemptId',a.id,'rail',a.rail)
+          FROM checkout_attempts a JOIN selected o ON o.id=a.order_id WHERE a.started_at IS NOT NULL
+        UNION ALL SELECT p.settled_at, 4, p.rail || ':' || p.reference,
+          jsonb_build_object('type','payment_verified','attemptId',p.attempt_id,
+            'rail',p.rail,'reference',p.reference,'disposition',p.disposition)
+          FROM checkout_payments p JOIN checkout_attempts a ON a.id=p.attempt_id JOIN selected o ON o.id=a.order_id
+        UNION ALL SELECT j.created_at, 5, j.order_id::text, jsonb_build_object('type','fulfillment_queued')
+          FROM checkout_fulfillment_jobs j JOIN selected o ON o.id=j.order_id
+        UNION ALL SELECT j.fulfilled_at, 6, j.order_id::text, jsonb_build_object('type','entitlement_granted')
+          FROM checkout_fulfillment_jobs j JOIN selected o ON o.id=j.order_id WHERE j.fulfilled_at IS NOT NULL
+        UNION ALL SELECT r.created_at, 7, r.reference,
+          jsonb_build_object('type','refund_verified','reference',r.reference,'amount',r.amount::text,'currency','usd')
+          FROM checkout_stripe_refunds r JOIN selected o ON o.id=r.order_id
+        UNION ALL SELECT log.occurred_at, 8, log.id::text,
+          jsonb_build_object('type','merchant_recheck','action',log.action,'attemptId',a.id)
+          FROM checkout_reconciliation_actions log JOIN checkout_attempts a ON a.id=log.attempt_id
+          JOIN selected o ON o.id=a.order_id
+      )
+      SELECT data || jsonb_build_object('occurredAt',occurred_at) AS event
+      FROM events ORDER BY occurred_at,sort_key,event_id
+    `, [orderId, merchantId]);
+    if (!rows.length) throw new CheckoutError("order_not_found", 404);
+    return { order: await this.view(orderId, true), timeline: rows.map(({ event }) => event) };
+  }
+
+  async recordMerchantRecheck(attempt: Attempt, action: "refresh_stripe" | "link_stellar_transaction") {
+    await this.pool.query(`
+      INSERT INTO checkout_reconciliation_actions (id,attempt_id,action) VALUES ($1,$2,$3)
+    `, [randomUUID(), attempt.id, action]);
   }
 }

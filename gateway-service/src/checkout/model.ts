@@ -37,6 +37,9 @@ export interface Attempt {
   payer: string | null;
   checkoutUrl: string | null;
   startedAt: Date | null;
+  scanLedger: number | null;
+  scanCursor: string | null;
+  recoveryReason: string | null;
 }
 export interface PaymentProof {
   rail: Rail;

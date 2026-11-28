@@ -214,3 +214,33 @@ CHECKOUT_OFFER_SOURCES='[{"operatorId":"local","source":"http://gateway:3005","c
 - This is trusted operator discovery over HTTP. Existing
   [signed libp2p federation](federation.md) covers settlement-backed resource
   listings. The Checkout operator list has no automatic peer admission.
+
+### Missing transaction hash and the merchant reconciliation queue
+
+For new Stellar attempts, Checkout persists the latest testnet ledger sequence
+and the payer authorization fingerprint before asking the facilitator to settle.
+If the Gateway loses the hash, the worker scans for transfers of the quoted
+asset between the original payer and merchant. A matching event only identifies
+a candidate. Checkout retrieves the full transaction and verifies the original
+nonce, transfer terms, successful result, and settlement event before granting
+access. Recovery reads the ledger and never submits another transaction.
+
+The starting ledger and pagination cursor survive restarts. Each scan reads a
+bounded page and pauses when a matching event is present but its full receipt
+is still indexing. If the RPC no longer holds the required ledger range or the
+24-hour automatic search window has elapsed, the attempt stays in the queue
+for manual review. Attempts created before this change without an anchor still
+need the original hash. Configure the same trusted testnet RPC across replicas.
+Use the original hash if manual recovery is necessary.
+
+From the merchant page, search by exact order ID, Bazaar attribution ID, or
+payment reference and open the order to inspect its timeline. Toggle the
+reconciliation queue to see pending, unknown and late settlements with their
+current reason. The detail page can refresh a known Stripe charge or verify
+an existing Stellar transaction, and records merchant rechecks in the timeline.
+Merchant responses omit buyer entitlements and checkout URLs.
+
+The JSON endpoints are `GET /v1/checkout/merchant/orders`,
+`GET /v1/checkout/merchant/reconciliation`, and
+`GET /v1/checkout/merchant/orders/:id`. Lists accept `q`, `limit` (1–50), and
+`before` using the previous page's `nextCursor`.
