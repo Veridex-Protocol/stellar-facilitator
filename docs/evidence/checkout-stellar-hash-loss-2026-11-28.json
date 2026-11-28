@@ -1,0 +1,25 @@
+{
+  "schema": "veridex.checkout-hash-loss-proof/v1",
+  "environment": "stellar:testnet",
+  "sourceCommit": "7a310ad91d333656e9fea8488256b44b60588eb8",
+  "offer": {
+    "id": "data-pass",
+    "version": "v1"
+  },
+  "fault": "simulated loss of the successful facilitator response before checkout could record its hash",
+  "orderId": "630387b1-c772-4087-9cd9-af196a3f9e59",
+  "amount": "50000000",
+  "currency": "USDC",
+  "paymentReference": "a4e25c7a319897145e907fd4b4332c4f76ff7fd23719706c313d6083d90dd13a",
+  "providerPaymentConfirmed": true,
+  "fulfilledAt": "2026-11-28T16:30:34.238Z",
+  "paymentCount": 1,
+  "fulfillmentCount": 1,
+  "merchantViewVerified": true,
+  "retryReusedDelivery": true,
+  "fulfillmentJobCount": 1,
+  "recoveredFromLedgerWithoutMerchantSupplyingHash": true,
+  "merchantTimelineHasOnePaymentAndDeliveryAfterRestart": true,
+  "orderAbsentFromReconciliationQueue": true,
+  "generatedAt": "2026-11-28T16:31:07.460Z"
+}

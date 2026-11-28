@@ -244,3 +244,11 @@ The JSON endpoints are `GET /v1/checkout/merchant/orders`,
 `GET /v1/checkout/merchant/reconciliation`, and
 `GET /v1/checkout/merchant/orders/:id`. Lists accept `q`, `limit` (1–50), and
 `before` using the previous page's `nextCursor`.
+
+The [Stellar hash-loss proof](evidence/checkout-stellar-hash-loss-2026-11-28.json)
+records a testnet purchase where a proxy discarded the successful facilitator
+response. The Gateway found the original transfer, and a replay of the signed
+request returned the same data pass. After restarting the Gateway, the merchant
+timeline still showed one payment and one delivery, and the order was out of
+the queue. This proof covers Stellar testnet. Stripe retries are tested using
+payment fixtures.
