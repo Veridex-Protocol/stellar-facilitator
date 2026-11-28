@@ -98,7 +98,7 @@ it("verifies a direct sandbox account before creating checkout without a Connect
   };
   const attempt = {
     id: randomUUID(), orderId: order.id, rail: "stripe" as const, state: "pending" as const,
-    reference: null, authorizationId: null, payer: null, checkoutUrl: null, startedAt: new Date(),
+    reference: null, authorizationId: null, payer: null, checkoutUrl: null, startedAt: new Date(), scanLedger: null, scanCursor: null, recoveryReason: null,
   };
   expect(await stripe.start(order, attempt)).toMatchObject({ reference: sessionId });
   expect(calls).toEqual(["/v1/account", "/v1/checkout/sessions"]);
@@ -112,9 +112,17 @@ describe.skipIf(!dbUrl)("checkout with PostgreSQL", () => {
   const admin = new Pool({ connectionString: dbUrl });
   const pool = new Pool({ connectionString: dbUrl, options: "-c search_path=" + schema });
   const store = new CheckoutStore(pool);
+  const retention = { oldestLedger: 10, latestLedger: 50, oldestLedgerCloseTime: "0", latestLedgerCloseTime: "0" };
+  const getEvents = vi.fn<rpc.Server["getEvents"]>().mockResolvedValue({
+    ...retention, cursor: "", events: [],
+  });
   const runtime = () => createCheckout(config, new CheckoutStore(pool), resourceServer, {
     stripeFetch,
-    ledger: { getTransaction: async (hash) => tx.get(hash) ?? {
+    ledger: {
+      getLatestLedger: async () => ({ sequence: 42 }) as Awaited<ReturnType<rpc.Server["getLatestLedger"]>>,
+      getHealth: async () => ({ ...retention, status: "healthy", ledgerRetentionWindow: 100 }),
+      getEvents,
+      getTransaction: async (hash) => tx.get(hash) ?? {
       status: rpc.Api.GetTransactionStatus.NOT_FOUND, txHash: hash, latestLedger: 2,
       latestLedgerCloseTime: 0, oldestLedger: 1, oldestLedgerCloseTime: 0,
     } },
@@ -258,6 +266,118 @@ describe.skipIf(!dbUrl)("checkout with PostgreSQL", () => {
     expect(paid.headers.has("PAYMENT-RESPONSE")).toBe(true);
     expect((await paid.json()).payments).toHaveLength(1);
     expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a lost hash from a persisted cursor and converges after parallel worker and client retries", async () => {
+    const order = await newOrder("stripe");
+    const headers = access(order.buyerToken);
+    const merchantHeaders = access(config.merchantToken);
+    const switched = await live.app.request("/orders/" + order.orderId + "/rail", {
+      method: "POST", headers: { ...headers, ...json }, body: '{"rail":"stellar"}',
+    });
+    const payment = await switched.json();
+    const path = new URL(payment.attempt.paymentUrl).pathname.slice(scope.length);
+    const challenge = await live.app.request(path, { headers });
+    const required = decodePaymentRequiredHeader(challenge.headers.get("PAYMENT-REQUIRED")!);
+    const terms = payment.quote.options.stellar;
+    const originalHash = "a".repeat(64);
+    const wrongHash = "b".repeat(64);
+    const amount = BigInt(terms.amount);
+    const envelope = transferEnvelope(terms.asset, amount, 17433);
+    const signature = encodePaymentSignatureHeader({
+      x402Version: 2, resource: required.resource, accepted: required.accepts[0], payload: { transaction: envelope.toXDR() },
+    });
+    const submit = (target = live) => target.app.request(path, { headers: { ...headers, "PAYMENT-SIGNATURE": signature } });
+    const oldCallCount = settle.mock.calls.length;
+    settle.mockImplementationOnce(async () => {
+      setLedgerResult(originalHash, envelope, amount);
+      throw new Error("Gateway lost the settlement response after broadcast");
+    });
+    expect((await submit()).status).toBe(202);
+    // If the Gateway process dies, its catch/markUnknown code never runs.
+    // Restore the durable pending state left by that failure point.
+    await pool.query(
+      "UPDATE checkout_attempts SET state='pending', started_at=started_at-interval '3 minutes' WHERE id=$1",
+      [payment.attempt.id],
+    );
+    await store.markInterruptedStellarAttempts();
+    const queueBefore = await runtime().app.request("/merchant/reconciliation?q=" + order.orderId, { headers: merchantHeaders });
+    expect((await queueBefore.json()).orders).toMatchObject([{
+      id: order.orderId, reconciliationReason: "searching_stellar", attempt: { reference: null }, fulfillmentCount: 0,
+    }]);
+
+    // A different payment has identical transfer terms and a different authorization nonce.
+    setLedgerResult(wrongHash, transferEnvelope(terms.asset, amount, 17434), amount);
+    const event = (txHash: string) => ({ txHash, ledger: 44 } as rpc.Api.EventResponse);
+    getEvents.mockResolvedValueOnce({
+      ...retention, cursor: "first-page", events: Array.from({ length: 8 }, () => event(wrongHash)),
+    });
+    await pool.query("UPDATE checkout_attempts SET check_after=now() WHERE id=$1", [payment.attempt.id]);
+    await runtime().maintain();
+    expect(getEvents.mock.lastCall?.[0]).toMatchObject({
+      startLedger: 42, limit: 8, filters: [{ contractIds: [terms.asset] }],
+    });
+    expect(await store.getAttempt(payment.attempt.id)).toMatchObject({ scanCursor: "first-page", reference: null });
+
+    // The event index can expose a hash before its receipt. Never skip that page.
+    getEvents.mockResolvedValueOnce({ ...retention, cursor: "next-page", events: [event("c".repeat(64))] });
+    await pool.query("UPDATE checkout_attempts SET check_after=now() WHERE id=$1", [payment.attempt.id]);
+    await runtime().maintain();
+    expect(await store.getAttempt(payment.attempt.id)).toMatchObject({ scanCursor: "first-page", reference: null });
+
+    getEvents.mockResolvedValueOnce({ ...retention, cursor: "next-page", events: [event(originalHash)] });
+    await pool.query("UPDATE checkout_attempts SET check_after=now() WHERE id=$1", [payment.attempt.id]);
+    await Promise.all([runtime().maintain(), runtime().maintain(), submit(runtime())]);
+    expect(getEvents.mock.lastCall?.[0]).toMatchObject({ cursor: "first-page" });
+    const beforeRetry = await store.view(order.orderId);
+    expect(beforeRetry).toMatchObject({ status: "fulfilled", fulfillmentCount: 1, payments: [{ reference: originalHash }] });
+    const retries = await Promise.all([submit(runtime()), submit(runtime())]);
+    expect(retries.map(({ status }) => status)).toEqual([200, 200]);
+    expect(settle.mock.calls.length).toBe(oldCallCount + 1);
+    const counts = await pool.query(`
+      SELECT
+        (SELECT count(*) FROM checkout_payments WHERE attempt_id=$1 AND disposition='accepted') AS payments,
+        (SELECT count(*) FROM checkout_fulfillment_jobs WHERE order_id=$2 AND fulfilled_at IS NOT NULL) AS jobs,
+        (SELECT count(*) FROM checkout_entitlements WHERE order_id=$2) AS entitlements
+    `, [payment.attempt.id, order.orderId]);
+    expect(counts.rows[0]).toEqual({ payments: "1", jobs: "1", entitlements: "1" });
+
+    const detail = "/merchant/orders/" + order.orderId;
+    expect((await live.app.request(detail)).status).toBe(401);
+    const foreign = createCheckout({ ...config, offer: { ...config.offer, merchantId: "foreign-merchant" } },
+      store, resourceServer, { stripeFetch });
+    expect((await foreign.app.request(detail, { headers: merchantHeaders })).status).toBe(404);
+    const response = await live.app.request(detail, { headers: merchantHeaders });
+    const merchant = await response.json();
+    expect(merchant.order).toMatchObject({ entitlement: null, fulfilledAt: beforeRetry.fulfilledAt.toISOString(), fulfillmentCount: 1 });
+    expect(merchant.timeline.filter((event: { type: string }) => event.type === "entitlement_granted")).toHaveLength(1);
+    expect(merchant.timeline.map((event: { type: string }) => event.type)).toContain("attempt_closed");
+    const found = await live.app.request("/merchant/orders?q=" + originalHash, { headers: merchantHeaders });
+    expect((await found.json()).orders.map(({ id }: { id: string }) => id)).toEqual([order.orderId]);
+    const first = await live.app.request("/merchant/orders?limit=1", { headers: merchantHeaders });
+    const firstPage = await first.json();
+    const second = await live.app.request("/merchant/orders?limit=1&before=" + firstPage.nextCursor, { headers: merchantHeaders });
+    const secondPage = await second.json();
+    expect(secondPage.orders).toHaveLength(1);
+    expect(secondPage.orders[0].id).not.toBe(firstPage.orders[0].id);
+    const queueAfter = await live.app.request("/merchant/reconciliation?q=" + order.orderId, { headers: merchantHeaders });
+    expect((await queueAfter.json()).orders).toEqual([]);
+  });
+
+  it("surfaces a pruned ledger range in the merchant queue without another submission", async () => {
+    const order = await newOrder("stellar");
+    const current = await store.order(order.orderId);
+    const attempt = await store.claim(current.id, current.activeAttemptId, { payer, authorizationId: "pruned-fixture", scanLedger: 1 });
+    await store.markUnknown(attempt.id);
+    const rpcCalls = getEvents.mock.calls.length;
+    const submissions = settle.mock.calls.length;
+    await runtime().maintain();
+    expect(getEvents.mock.calls).toHaveLength(rpcCalls);
+    expect(settle.mock.calls).toHaveLength(submissions);
+    const response = await live.app.request("/merchant/reconciliation?q=" + current.id, { headers: access(config.merchantToken) });
+    expect((await response.json()).orders[0]).toMatchObject({
+      reconciliationReason: "rpc_history_no_longer_retained", fulfillmentCount: 0,
+    });
   });
 
   it("records a late settlement for reconciliation and never grants the data pass", async () => {

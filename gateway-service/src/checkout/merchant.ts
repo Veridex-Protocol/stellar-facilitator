@@ -5,11 +5,15 @@ export function merchantPage(nonce: string) {
 <body>
 <main>
 <h1>Checkout orders</h1>
-<p>Test environment · most recent 30 orders</p>
+<p>Test environment</p>
 <form id="orders">
 <label for="token">Merchant token</label>
-<input id="token" type="password" autocomplete="off" required>
+<input id="token" type="password" autocomplete="off">
+<label for="search">Order ID, attribution ID, or payment reference</label>
+<input id="search" type="search" maxlength="160">
+<label for="queue"><input id="queue" type="checkbox"> Reconciliation queue only</label>
 <button type="submit">Load orders</button>
+<button type="button" id="lock">Clear session</button>
 </form>
 <p id="status" role="status"></p>
 <table>
@@ -17,39 +21,165 @@ export function merchantPage(nonce: string) {
 <thead><tr><th scope="col">Order</th><th scope="col">Offer</th><th scope="col">State</th><th scope="col">Payment</th><th scope="col">Delivery</th><th scope="col">Bazaar referral</th></tr></thead>
 <tbody id="rows"></tbody>
 </table>
+<button id="next" type="button" hidden>Next orders</button>
+<section id="details" aria-label="Order timeline" tabindex="-1" hidden></section>
 </main>
 <script nonce="${nonce}">
-document.getElementById("orders").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.getElementById("token");
-  const status = document.getElementById("status");
-  const rows = document.getElementById("rows");
-  const token = input.value;
-  input.value = "";
+const root = "/v1/checkout/merchant";
+const byId = (id) => document.getElementById(id);
+const status = byId("status");
+const rows = byId("rows");
+const details = byId("details");
+const next = byId("next");
+let token = "";
+let cursor = null;
+let filter = "";
+let queueOnly = false;
+let requestVersion = 0;
+
+const reasons = {
+  settlement_needs_review: "Payment received outside the order window. Review the receipt.",
+  provider_confirmation_pending: "Waiting for the original payment to confirm.",
+  transaction_hash_required: "Enter the original Stellar transaction hash.",
+  rpc_history_no_longer_retained: "The RPC history expired. Find the original transaction with a ledger explorer.",
+  automatic_recovery_window_elapsed: "Automatic recovery ended. Verify the original transaction.",
+  stellar_rpc_recheck_pending: "Stellar lookup failed. Checkout will retry the same ledger range.",
+  searching_stellar: "Looking for the original Stellar authorization.",
+  submission_in_progress: "Stellar submission is in progress.",
+  stripe_session_reference_pending: "Waiting for the original Stripe session reference.",
+};
+function label(value) {
+  return value.replaceAll("_", " ");
+}
+async function api(path, method = "GET", data) {
+  if (!token) throw new Error("Enter the merchant token first.");
+  const response = await fetch(root + path, {
+    method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    cache: "no-store", credentials: "omit", body: data ? JSON.stringify(data) : undefined,
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.code ? label(body.code) : "Could not reach Checkout.");
+  return body;
+}
+function element(tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  return node;
+}
+async function showOrder(id) {
+  const version = ++requestVersion;
+  status.textContent = "Loading order timeline";
+  try {
+    const { order, timeline } = await api("/orders/" + encodeURIComponent(id));
+    if (version !== requestVersion) return;
+    details.hidden = false;
+    const list = element("ol", "");
+    for (const event of timeline) {
+      const fields = [event.occurredAt, label(event.type), event.rail, event.reference,
+        event.disposition, event.amount && event.amount + " " + event.currency, event.action && label(event.action)];
+      list.append(element("li", fields.filter(Boolean).join(" · ")));
+    }
+    details.replaceChildren(element("h2", "Timeline for " + id), list);
+    if (order.attempt.rail === "stripe" && order.attempt.reference) {
+      const refresh = element("button", "Refresh Stripe payment and refunds");
+      refresh.type = "button";
+      refresh.addEventListener("click", () => reconcile("/orders/" + id + "/refresh-stripe", id, refresh));
+      details.append(refresh);
+    }
+    if (order.attempt.rail === "stellar" && ["unknown", "pending"].includes(order.attempt.state)) {
+      const form = element("form", "");
+      const input = element("input", "");
+      input.required = true;
+      input.pattern = "[0-9a-fA-F]{64}";
+      input.maxLength = 64;
+      const caption = element("label", "Original Stellar transaction hash ");
+      caption.append(input);
+      const button = element("button", "Verify existing transaction");
+      form.append(caption, button);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void reconcile("/stellar/" + order.attempt.id + "/reconcile", id, button,
+          { transactionHash: input.value.toLowerCase() });
+      });
+      details.append(form);
+    }
+    status.textContent = "Order timeline loaded";
+    details.focus();
+  } catch (error) {
+    if (version === requestVersion) status.textContent = error.message;
+  }
+}
+async function reconcile(path, id, button, data) {
+  const version = ++requestVersion;
+  button.disabled = true;
+  status.textContent = "Checking the original payment";
+  try {
+    await api(path, "POST", data);
+    if (version === requestVersion) await showOrder(id);
+  } catch (error) {
+    if (version === requestVersion) status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+async function loadOrders(before) {
+  const version = ++requestVersion;
+  details.hidden = true;
+  details.replaceChildren();
   rows.replaceChildren();
+  next.hidden = true;
   status.textContent = "Loading orders";
   try {
-    const response = await fetch("/v1/checkout/merchant/orders", {
-      headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit",
-    });
-    if (!response.ok) throw new Error();
-    const { orders } = await response.json();
+    const params = new URLSearchParams();
+    if (filter) params.set("q", filter);
+    if (before) params.set("before", before);
+    const path = queueOnly ? "/reconciliation" : "/orders";
+    const { orders, nextCursor } = await api(path + "?" + params);
+    if (version !== requestVersion) return;
+    cursor = nextCursor;
+    next.hidden = !cursor;
     for (const order of orders) {
       const row = rows.insertRow();
+      const button = element("button", order.id);
+      button.type = "button";
+      button.addEventListener("click", () => showOrder(order.id));
+      row.insertCell().append(button);
       const terms = order.quote.options[order.attempt.rail];
       const payment = order.payments.map((p) => p.reference + " (" + p.disposition + ")").join(", ") ||
         order.attempt.reference || "";
-      const cells = [order.id, order.quote.title + " " + order.quote.offerVersion, order.status,
+      const cells = [order.quote.title + " " + order.quote.offerVersion,
+        label(order.status) + (order.reconciliationReason ? " · " + reasons[order.reconciliationReason] : ""),
         terms.amount + " " + terms.currency + " atomic units" + (payment ? " · " + payment : "") +
           (order.refundedAmountCents !== "0" ? " · refunded " + order.refundedAmountCents + " USD cents" : ""),
         order.fulfilledAt ? order.fulfillmentCount + " data pass · " + order.fulfilledAt : "Pending",
         order.attributionId ?? "Direct"];
       for (const value of cells) row.insertCell().textContent = value;
     }
-    status.textContent = orders.length ? orders.length + " orders loaded" : "No orders yet";
-  } catch {
-    status.textContent = "Could not load orders. Check the merchant token and try again.";
+    status.textContent = orders.length ? orders.length + " orders loaded" : "No matching orders";
+  } catch (error) {
+    if (version === requestVersion) status.textContent = error.message;
   }
+}
+byId("orders").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = byId("token");
+  if (input.value) token = input.value;
+  input.value = "";
+  filter = byId("search").value.trim();
+  queueOnly = byId("queue").checked;
+  void loadOrders(null);
+});
+next.addEventListener("click", () => { if (cursor) void loadOrders(cursor); });
+byId("lock").addEventListener("click", () => {
+  ++requestVersion;
+  token = "";
+  cursor = null;
+  byId("token").value = "";
+  rows.replaceChildren();
+  details.replaceChildren();
+  details.hidden = true;
+  next.hidden = true;
+  status.textContent = "Merchant session cleared";
 });
 </script>
 </body>
