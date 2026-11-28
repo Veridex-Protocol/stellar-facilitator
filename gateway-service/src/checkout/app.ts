@@ -9,6 +9,7 @@ import { CheckoutError, railSchema, validToken, type Attempt, type CheckoutConfi
 import { CheckoutStore } from "./store.js";
 import { StellarCheckout, stellarHash } from "./stellar.js";
 import { StripeCheckout, stripeEvent } from "./stripe.js";
+import { invoiceInput, invoiceJsonSchema, renderInvoice } from "./invoice.js";
 import { merchantPage } from "./merchant.js";
 
 const orderInput = z.object({ offerId: z.literal("data-pass"), offerVersion: z.string(), rail: railSchema, referral: z.string().max(160).optional() }).strict();
@@ -117,6 +118,27 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
   app.get("/orders/:id", async (c) => {
     const order = await buyerOrder(c, readId(c.req.param("id")));
     return c.json(await store.view(order.id));
+  });
+
+  app.get("/invoice-schema", (c) => c.json(invoiceJsonSchema));
+
+  const invoiceById = async (c: Context, orderId: string) => {
+    const format = c.req.query("format") ?? "json";
+    if (format !== "html" && format !== "json") throw new CheckoutError("invalid_invoice_format", 400);
+    const [document] = await store.invoiceDocuments(orderId, readId(c.req.param("documentId")));
+    if (!document) throw new CheckoutError("invoice_document_not_found", 404);
+    if (format === "json") return c.json(document);
+    c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    return c.html(renderInvoice(document));
+  };
+
+  app.get("/orders/:id/invoices", async (c) => {
+    const order = await buyerOrder(c, readId(c.req.param("id")));
+    return c.json({ documents: await store.invoiceDocuments(order.id) });
+  });
+  app.get("/orders/:id/invoices/:documentId", async (c) => {
+    const order = await buyerOrder(c, readId(c.req.param("id")));
+    return invoiceById(c, order.id);
   });
 
   app.post("/orders/:id/rail", async (c) => {
@@ -252,6 +274,25 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
   app.get("/merchant/orders/:id", async (c) => {
     requireToken(c, config.merchantToken);
     return c.json(await store.merchantTimeline(config.offer.merchantId, readId(c.req.param("id"))));
+  });
+  app.post("/merchant/orders/:id/invoice", async (c) => {
+    requireToken(c, config.merchantToken);
+    const id = readId(c.req.param("id"));
+    return c.json(await store.issueInvoice(config.offer.merchantId, id, await json(c, invoiceInput)));
+  });
+  const merchantInvoiceOrder = async (c: Context) => {
+    requireToken(c, config.merchantToken);
+    const order = await store.order(readId(c.req.param("id")));
+    assertMerchant(order);
+    return order;
+  };
+  app.get("/merchant/orders/:id/invoices", async (c) => {
+    const order = await merchantInvoiceOrder(c);
+    return c.json({ documents: await store.invoiceDocuments(order.id) });
+  });
+  app.get("/merchant/orders/:id/invoices/:documentId", async (c) => {
+    const order = await merchantInvoiceOrder(c);
+    return invoiceById(c, order.id);
   });
   app.post("/merchant/orders/:id/refresh-stripe", async (c) => {
     requireToken(c, config.merchantToken);

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { type InvoiceDocument, type InvoiceInput } from "./invoice.js";
+import { existingInvoice, invoiceSchema, writeInvoice, writeStripeCreditNotes } from "./invoice-store.js";
 import { CheckoutError, type Attempt, type Order, type PaymentProof, type Quote, type Rail, type RefundProof } from "./model.js";
 
 const schema = `
@@ -90,6 +92,7 @@ export class CheckoutStore {
     await this.transaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext('veridex-checkout-schema-v1'))");
       await db.query(schema);
+      await db.query(invoiceSchema);
     });
   }
 
@@ -280,7 +283,25 @@ export class CheckoutStore {
       if (BigInt(rows[0].total) > BigInt(order.quote.options.stripe.amount)) {
         throw new CheckoutError("stripe_refunds_exceed_payment", 409);
       }
+      await writeStripeCreditNotes(db, order.id, await existingInvoice(db, order.id));
     });
+  }
+
+  async issueInvoice(merchantId: string, orderId: string, terms: InvoiceInput) {
+    return this.transaction(async (db) => {
+      const order = await this.order(orderId, db, true);
+      if (order.quote.merchantId !== merchantId) throw new CheckoutError("order_not_found", 404);
+      return writeInvoice(db, order, terms);
+    });
+  }
+
+  async invoiceDocuments(orderId: string, documentId?: string) {
+    const { rows } = await this.pool.query<{ snapshot: InvoiceDocument }>(`
+      SELECT snapshot FROM checkout_invoice_documents
+      WHERE order_id=$1 AND ($2::uuid IS NULL OR id=$2)
+      ORDER BY refund_reference IS NOT NULL,snapshot->>'issuedAt',id
+    `, [orderId, documentId ?? null]);
+    return rows.map(({ snapshot }) => snapshot);
   }
 
   async dueAttempts(merchantId: string) {
@@ -414,6 +435,10 @@ export class CheckoutStore {
           jsonb_build_object('type','merchant_recheck','action',log.action,'attemptId',a.id)
           FROM checkout_reconciliation_actions log JOIN checkout_attempts a ON a.id=log.attempt_id
           JOIN selected o ON o.id=a.order_id
+        UNION ALL SELECT (d.snapshot->>'issuedAt')::timestamptz, 9, d.id::text,
+          jsonb_build_object('type',CASE WHEN d.refund_reference IS NULL THEN 'invoice_issued' ELSE 'credit_note_issued' END,
+            'reference',d.id)
+          FROM checkout_invoice_documents d JOIN selected o ON o.id=d.order_id
       )
       SELECT data || jsonb_build_object('occurredAt',occurred_at) AS event
       FROM events ORDER BY occurred_at,sort_key,event_id

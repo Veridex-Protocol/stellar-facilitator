@@ -252,3 +252,53 @@ request returned the same data pass. After restarting the Gateway, the merchant
 timeline still showed one payment and one delivery, and the order was out of
 the queue. This proof covers Stellar testnet. Stripe retries are tested using
 payment fixtures.
+
+## Invoices for humans and agents
+
+Open a paid order in the merchant timeline to issue its invoice. The form
+supports the issuer name, optional buyer name, brand text, heading, accent
+color, standard or compact layout, and footer. Download the printable HTML
+to open it in a browser and print it, or download the JSON for reconciliation.
+
+For integrations, send the merchant bearer token and JSON to
+`POST /v1/checkout/merchant/orders/:id/invoice`:
+
+```json
+{
+  "issuer": { "name": "Example Merchant", "address": ["Example address"] },
+  "buyer": { "name": "Example Buyer" },
+  "branding": {
+    "brand": "Example",
+    "title": "Data Pass Invoice",
+    "accentColor": "#214C60",
+    "layout": "compact",
+    "footer": "Thank you."
+  }
+}
+```
+
+An order needs an accepted payment. Repeating the request returns the first
+invoice with the same ID, issuer, buyer, totals, and branding. Set these
+values before issuing. Optional buyer details appear in both formats, so
+include only the billing details needed on the invoice.
+
+List documents with `GET /v1/checkout/orders/:id/invoices` using the buyer
+token for that order, or use `/v1/checkout/merchant/orders/:id/invoices` with
+the merchant token. Append `/:documentId` to fetch a single JSON snapshot
+and use `?format=html` for the printable view. Exported docs never include
+the bearer token, the Checkout URL, or the entitlement content.
+
+Agents can use the schema at `GET /v1/checkout/invoice-schema` and check
+`schemaVersion` for `veridex.checkout.document/v1`. Amounts are decimal strings
+in atomic units. A total of `"500"` USD at two decimals is 5.00 USD. A total
+of `"50000000"` USDC at seven decimals is 5.0000000 USDC. Reconcile amounts
+within each currency. Documents contain either the Stripe session reference
+or the verified Stellar asset, network, and transaction hash.
+
+A confirmed Stripe refund creates one linked credit note when the refund is
+reconciled, or at invoice issuance if the refund is already on record.
+Pending refunds leave the invoice unchanged. Credit note amounts are positive
+and agents subtract them from the original total in the same currency.
+The original snapshot stays unchanged. Stellar refund credit notes and
+jurisdiction-specific invoice numbering and tax fields are outside this
+test pilot.

@@ -103,8 +103,94 @@ async function showOrder(id) {
       });
       details.append(form);
     }
+    if (order.payments.some((payment) => payment.disposition === "accepted")) {
+      const { documents } = await api("/orders/" + id + "/invoices");
+      if (version !== requestVersion) return;
+      details.append(invoicePanel(id, documents));
+    }
     status.textContent = "Order timeline loaded";
     details.focus();
+  } catch (error) {
+    if (version === requestVersion) status.textContent = error.message;
+  }
+}
+function invoicePanel(orderId, documents) {
+  const panel = element("section", "");
+  panel.append(element("h3", "Invoice and credit notes"));
+  const path = "/orders/" + orderId;
+  if (documents.length) {
+    const list = element("ul", "");
+    for (const document of documents) {
+      const item = element("li", (document.kind === "invoice" ? "Invoice " : "Credit note ") + document.id + " ");
+      for (const [format, text] of [["html", "Download printable HTML"], ["json", "Download agent JSON"]]) {
+        const button = element("button", text);
+        button.type = "button";
+        button.addEventListener("click", () => downloadInvoice(path, document.id, format));
+        item.append(button);
+      }
+      list.append(item);
+    }
+    panel.append(list);
+    return panel;
+  }
+  const form = element("form", "");
+  function field(name, text, { required = false, maxLength = 120, type = "text", value = "" } = {}) {
+    const label = element("label", text + " ");
+    const input = element("input", "");
+    input.name = name;
+    input.type = type;
+    input.maxLength = maxLength;
+    input.required = required;
+    input.value = value;
+    label.append(input);
+    form.append(label, element("br", ""));
+  }
+  field("issuer", "Issuer name", { required: true });
+  field("buyer", "Buyer name (optional)");
+  field("brand", "Brand name (optional)");
+  field("title", "Invoice heading", { value: "Invoice", required: true });
+  field("accentColor", "Accent color", { value: "#242424", type: "color" });
+  field("footer", "Footer note (optional)", { maxLength: 400 });
+  const layoutLabel = element("label", "Layout ");
+  const layout = element("select", "");
+  layout.name = "layout";
+  for (const [value, text] of [["standard", "Standard"], ["compact", "Compact"]]) {
+    const option = element("option", text);
+    option.value = value;
+    layout.append(option);
+  }
+  layoutLabel.append(layout);
+  const submit = element("button", "Issue invoice");
+  form.append(layoutLabel, submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const values = new FormData(form);
+    const value = (key) => String(values.get(key) ?? "").trim() || undefined;
+    void reconcile(path + "/invoice", orderId, submit, {
+      issuer: { name: value("issuer") },
+      buyer: value("buyer") ? { name: value("buyer") } : undefined,
+      branding: { title: value("title"), brand: value("brand"), accentColor: value("accentColor"),
+        layout: value("layout"), footer: value("footer") },
+    });
+  });
+  panel.append(form);
+  return panel;
+}
+async function downloadInvoice(path, id, format) {
+  const version = requestVersion;
+  try {
+    const response = await fetch(root + path + "/invoices/" + encodeURIComponent(id) + "?format=" + format, {
+      headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit",
+    });
+    if (!response.ok) throw new Error("Could not download invoice");
+    const content = await response.blob();
+    if (version !== requestVersion) return;
+    const url = URL.createObjectURL(content);
+    const link = element("a", "");
+    link.href = url;
+    link.download = "checkout-" + id + "." + format;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
   } catch (error) {
     if (version === requestVersion) status.textContent = error.message;
   }
