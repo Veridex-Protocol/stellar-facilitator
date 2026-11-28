@@ -9,6 +9,7 @@ import { CheckoutError, railSchema, validToken, type Attempt, type CheckoutConfi
 import { CheckoutStore } from "./store.js";
 import { StellarCheckout, stellarHash } from "./stellar.js";
 import { StripeCheckout, stripeEvent } from "./stripe.js";
+import { fetchThroughStripeCli } from "./stripe-cli.js";
 import { invoiceInput, invoiceJsonSchema, renderInvoice } from "./invoice.js";
 import { merchantPage } from "./merchant.js";
 
@@ -22,7 +23,8 @@ export function createCheckout(config: CheckoutConfig, store: CheckoutStore, res
   ledger?: Pick<rpc.Server, "getTransaction" | "getLatestLedger" | "getHealth" | "getEvents">;
 } = {}) {
   const app = new Hono();
-  const stripe = config.stripe && new StripeCheckout(config.stripe.key, options.stripeFetch);
+  const stripe = config.stripe && new StripeCheckout(config.stripe.key,
+    options.stripeFetch ?? (config.stripe.transport === "cli" ? fetchThroughStripeCli : undefined));
   const stellar = new StellarCheckout(resourceServer, options.ledger ?? new rpc.Server(config.rpcUrl, { timeout: 8 }));
   let working = false;
   const report = (error: unknown) => {

@@ -27,6 +27,9 @@ const port = Number(process.env.GATEWAY_PORT ?? 3005);
 const host = process.env.GATEWAY_HOST ?? "0.0.0.0";
 const checkoutEnabled = process.env.CHECKOUT_ENABLED === "true";
 const pilotConfig = checkoutEnabled ? checkoutConfig(process.env) : undefined;
+if (pilotConfig?.stripe?.transport === "cli" && !["127.0.0.1", "localhost"].includes(host)) {
+	throw new Error("Stripe CLI transport requires a loopback Gateway bind address");
+}
 const checkoutDatabaseUrl = process.env.CHECKOUT_DATABASE_URL || process.env.DATABASE_URL;
 if (checkoutEnabled && !checkoutDatabaseUrl) throw new Error("Checkout requires CHECKOUT_DATABASE_URL or DATABASE_URL");
 const checkoutPool = pilotConfig ? new Pool({ connectionString: checkoutDatabaseUrl }) : undefined;

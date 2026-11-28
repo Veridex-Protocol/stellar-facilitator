@@ -50,6 +50,31 @@ shows a real testnet USDC settlement recovered across a Gateway restart.
 Two reconciliation retries kept one payment and one entitlement in Postgres.
 The report covers Stellar only.
 
+## Use an authenticated Stripe CLI profile
+
+For native development, the Gateway can create and verify sandbox Checkout
+Sessions through Stripe CLI. Run `stripe login`, select the sandbox, and check
+that `stripe whoami` shows test mode. Use that sandbox account ID as
+`CHECKOUT_STRIPE_ACCOUNT`. Set `CHECKOUT_STRIPE_MODE=direct` and
+`CHECKOUT_STRIPE_TRANSPORT=cli` in the ignored local config. Leave the API key
+field empty.
+
+Run `npm run checkout:stripe:listen` from the same account on the host.
+It writes the signing secret to `.env.checkout.webhook.local`. Start the
+Gateway natively on that host with `GATEWAY_HOST=127.0.0.1` and a matching
+loopback `CHECKOUT_BASE_URL`. Load the local Checkout and webhook env files
+into the Gateway process. Set `CHECKOUT_DATABASE_URL`, `FACILITATOR_URL`,
+and `BAZAAR_URL` to addresses the native Gateway can reach and point Bazaar's
+`CHECKOUT_OFFER_SOURCE` back to the Gateway. The rest of the stack can run
+in Compose if its endpoints are reachable from the host and Bazaar can reach
+the native Gateway. For the Gateway binary and upstream config, see the
+[Gateway quickstart](gateway-quickstart.md).
+
+Use the API key transport for Docker deployments and Stripe Connect. The native
+CLI transport uses sandbox requests for session creation, verification, and
+refund reads. Initiate test refunds in the Stripe Dashboard or CLI, then use
+**Refresh Stripe** in the merchant detail view to reconcile them.
+
 ## Run the pilot
 
 Follow the [testnet quickstart](quickstart.md) to configure the existing stack.
@@ -72,8 +97,9 @@ the raw webhook body and x402 payment headers through unchanged.
 | `CHECKOUT_TOKEN_SECRET` | Server-only secret used for per-order buyer credentials and referrals. Keep it consistent across replicas and restarts. |
 | `CHECKOUT_SELLER_ADDRESS` | Stellar testnet address receiving the payment. |
 | `CHECKOUT_STRIPE_MODE` | `disabled` for Stellar only, `direct` for the sandbox’s own account, or `connect` for a merchant connected account. The local Compose overlay defaults to `disabled`. |
+| `CHECKOUT_STRIPE_TRANSPORT` | `api` by default, or `cli` for direct sandbox mode on a native loopback Gateway. |
 | `CHECKOUT_STRIPE_ACCOUNT` | Test account ID (`acct_…`) matching the selected Stripe mode. |
-| `CHECKOUT_STRIPE_SECRET_KEY` | Test-mode key authorized to create and retrieve Checkout Sessions and charges. Direct mode also verifies the key's account via Stripe. |
+| `CHECKOUT_STRIPE_SECRET_KEY` | API transport test-mode key authorized to create and retrieve Checkout Sessions and charges. Direct mode also verifies the account via Stripe. |
 | `CHECKOUT_STRIPE_WEBHOOK_SECRET` | Test webhook signing secret. The local listener writes it to an ignored file. |
 | `CHECKOUT_STELLAR_RPC_URL` | Trusted Stellar testnet Soroban RPC. Defaults to Stellar's public testnet endpoint. |
 | `CHECKOUT_USD_CENTS`, `CHECKOUT_USDC_ATOMIC` | Fixed prices in their respective units. Default to 500 cents and 50,000,000 USDC atomic units. |

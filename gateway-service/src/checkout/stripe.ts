@@ -18,6 +18,7 @@ const stripeSession = z.object({
   url: z.string().nullable(),
   amount_total: z.number().int(),
   currency: z.string(),
+  payment_method_types: z.tuple([z.literal("card")]),
   expires_at: z.number().int(),
   client_reference_id: z.string(),
   metadata: z.object({ veridex_attempt: z.uuid() }),
@@ -83,7 +84,7 @@ export function stripeEvent(raw: Uint8Array, signature: string | undefined, secr
 export class StripeCheckout {
   private directAccount?: Promise<string>;
 
-  constructor(private readonly key: string, private readonly fetchImpl: typeof fetch = fetch) {}
+  constructor(private readonly key: string | undefined, private readonly fetchImpl: typeof fetch = fetch) {}
 
   async start(order: Order, attempt: Attempt) {
     const terms = termsFor(order);
@@ -93,7 +94,7 @@ export class StripeCheckout {
     }
     const body = new URLSearchParams({
       mode: "payment",
-      "payment_method_types[0]": "card",
+      "allowed_payment_method_types[0]": "card",
       client_reference_id: order.id,
       "metadata[veridex_attempt]": attempt.id,
       "line_items[0][price_data][currency]": terms.currency,
@@ -179,7 +180,7 @@ export class StripeCheckout {
     const response = await this.fetchImpl("https://api.stripe.com/v1" + path, {
       method: body ? "POST" : "GET",
       headers: {
-        Authorization: "Bearer " + this.key,
+        ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
         ...(account ? { "Stripe-Account": account } : {}),
         "Stripe-Version": "2026-11-18.endive",
         ...(idempotencyKey ? { "Idempotency-Key": "veridex-checkout-" + idempotencyKey } : {}),

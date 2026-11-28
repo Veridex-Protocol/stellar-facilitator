@@ -65,6 +65,7 @@ const envSchema = z.object({
   CHECKOUT_MERCHANT_ID: id,
   CHECKOUT_SELLER_ADDRESS: z.string().refine((x) => StrKey.isValidEd25519PublicKey(x) || StrKey.isValidContract(x)),
   CHECKOUT_STRIPE_MODE: z.enum(["connect", "direct", "disabled"]).default("connect"),
+  CHECKOUT_STRIPE_TRANSPORT: z.enum(["api", "cli"]).default("api"),
   CHECKOUT_STRIPE_ACCOUNT: z.string().default(""),
   CHECKOUT_STRIPE_SECRET_KEY: z.string().default(""),
   CHECKOUT_STRIPE_WEBHOOK_SECRET: z.string().default(""),
@@ -88,13 +89,18 @@ export function checkoutConfig(env: NodeJS.ProcessEnv) {
   const data: unknown = JSON.parse(e.CHECKOUT_DATA_JSON);
   if (!data || typeof data !== "object") throw new Error("CHECKOUT_DATA_JSON must contain a JSON object or array");
   const stripeMode = e.CHECKOUT_STRIPE_MODE;
+  const stripeTransport = e.CHECKOUT_STRIPE_TRANSPORT;
+  if (stripeTransport === "cli" && (stripeMode !== "direct" || !["127.0.0.1", "localhost"].includes(url.hostname))) {
+    throw new Error("Stripe CLI transport requires direct mode and a loopback checkout origin");
+  }
+  const testKey = z.string().regex(/^(sk|rk)_test_[A-Za-z0-9]+$/);
   const stripe = stripeMode === "disabled" ? undefined : z.object({
     account: z.string().regex(/^acct_[A-Za-z0-9]+$/),
-    key: z.string().regex(/^(sk|rk)_test_[A-Za-z0-9]+$/),
+    key: stripeTransport === "cli" ? z.undefined() : testKey,
     webhookSecret: z.string().regex(/^whsec_[A-Za-z0-9]+$/),
   }).parse({
     account: e.CHECKOUT_STRIPE_ACCOUNT,
-    key: e.CHECKOUT_STRIPE_SECRET_KEY,
+    key: stripeTransport === "cli" ? undefined : e.CHECKOUT_STRIPE_SECRET_KEY,
     webhookSecret: e.CHECKOUT_STRIPE_WEBHOOK_SECRET,
   });
   return {
@@ -102,7 +108,7 @@ export function checkoutConfig(env: NodeJS.ProcessEnv) {
     pilotToken: e.CHECKOUT_PILOT_TOKEN,
     merchantToken: e.CHECKOUT_MERCHANT_TOKEN,
     tokenSecret: e.CHECKOUT_TOKEN_SECRET,
-    stripe,
+    stripe: stripe && { ...stripe, transport: stripeTransport },
     rpcUrl: e.CHECKOUT_STELLAR_RPC_URL,
     data,
     offer: {
