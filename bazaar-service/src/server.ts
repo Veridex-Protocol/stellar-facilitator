@@ -35,6 +35,7 @@ import { verifyProviderAggregate, verifyProviderObservation } from "./provider-q
 import { buildProviderAggregate } from "./provider-quality/aggregator.js";
 import { createBazaarMetrics, type BazaarMetrics } from "./metrics.js";
 import { publicError, type RegisteredErrorCode } from "./errors.js";
+import { checkoutOperators, discoverCheckoutOffers } from "./checkout-offers.js";
 
 /**
  * Bazaar Service configuration
@@ -390,6 +391,20 @@ export class BazaarService {
    * Setup HTTP routes
    */
   private setupRoutes(): void {
+    const operators = checkoutOperators(process.env);
+    if (operators.length) {
+      this.app.get("/discovery/offers", async (c) => {
+        const query = c.req.query("q");
+        const rail = c.req.query("rail");
+        if ((query && query.length > 150) || (rail && rail !== "stripe" && rail !== "stellar")) {
+          return c.json({ code: "invalid_offer_filter" }, 400);
+        }
+        c.header("Cache-Control", "no-store");
+        const { allUnavailable, ...result } = await discoverCheckoutOffers(operators, query, rail);
+        return c.json(result, allUnavailable ? 503 : 200);
+      });
+    }
+
     // Capability Descriptor (x402ccd/0), per extension proposal #3117.
     //
     // The Bazaar sells nothing: discovery is free and it issues no receipts.

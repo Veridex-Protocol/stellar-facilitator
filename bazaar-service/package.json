@@ -34,7 +34,7 @@
     "@libp2p/gossipsub": "^17.1.1",
     "@libp2p/tcp": "^11.0.26",
     "@libp2p/websockets": "^10.1.19",
-    "@stellar/stellar-sdk": "^16.2.0",
+    "@stellar/stellar-sdk": "16.4.0",
     "@x402/core": "2.21.0",
     "ajv": "^8.17.0",
     "ajv-formats": "^3.0.0",

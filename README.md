@@ -182,6 +182,7 @@ interoperability is not claimed. See the
 
 ## Documentation
 
+- [Veridex Checkout pilot](docs/checkout-pilot.md)
 - [Quickstart](docs/quickstart.md)
 - [Gateway](docs/gateway.md), [gateway quickstart](docs/gateway-quickstart.md),
   and [Developer Portal boundary](docs/developer-portal-integration.md)

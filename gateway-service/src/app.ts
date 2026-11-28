@@ -20,6 +20,7 @@ import {
 } from "@veridex/stellar";
 import { Hono, type Context } from "hono";
 import { assertPublicAddress, validateGatewayConfig } from "./config.js";
+import { createCheckout } from "./checkout/app.js";
 import { GatewayMetrics } from "./metrics.js";
 import { createGatewayProviderPolicyController } from "./provider-policy.js";
 import { InMemoryGatewayEventStore } from "./store.js";
@@ -90,6 +91,13 @@ export async function createGatewayApp(
     200,
     { "Content-Type": "text/plain; version=0.0.4; charset=utf-8" },
   ));
+
+  if (dependencies.checkout) {
+    if (config.network !== "stellar:testnet") throw new Error("Checkout requires a Stellar testnet gateway");
+    const checkout = createCheckout(dependencies.checkout.config, dependencies.checkout.store, resourceServer);
+    app.route("/v1/checkout", checkout.app);
+    dependencies.checkout.onReady(checkout);
+  }
 
   if (dependencies.managementToken) {
     app.use("/v1/*", async (context, next) => {

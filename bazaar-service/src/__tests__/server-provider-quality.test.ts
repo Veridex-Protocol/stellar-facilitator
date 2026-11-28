@@ -20,7 +20,50 @@ function makeConfig() {
   } as any;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+const offer = {
+  offerId: "data-pass", offerVersion: "v1", environment: "test", merchantId: "merchant",
+  title: "Data Pass", fulfillment: { kind: "data_pass", sku: "data-pass" },
+  checkoutUrl: "https://gateway.test/v1/checkout/orders", referral: "1700000000000." + "A".repeat(43),
+  options: {
+    stellar: { rail: "stellar", currency: "USDC", network: "stellar:testnet", amount: "5",
+      asset: "C" + "A".repeat(55), payTo: "G" + "A".repeat(55) },
+  },
+};
+
+it("lists approved checkout offers without a preceding settlement", async () => {
+  vi.stubEnv("CHECKOUT_OFFER_SOURCE", "https://gateway.test");
+  const fetchOffers = vi.fn(async (_url: URL) => Response.json({ offers: [offer] }));
+  vi.stubGlobal("fetch", fetchOffers);
+  const response = await new BazaarService(makeConfig()).getApp().request("/discovery/offers?rail=stellar&q=pass");
+  expect(await response.json()).toMatchObject({ offers: [{ ...offer, operatorId: "local" }] });
+  expect(String(fetchOffers.mock.calls[0][0])).toBe("https://gateway.test/v1/checkout/offers?q=pass&rail=stellar");
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+});
+
+it("lists independent operators and keeps serving when a peer returns a foreign checkout URL", async () => {
+  vi.stubEnv("CHECKOUT_OFFER_SOURCES", JSON.stringify([
+    { operatorId: "one", source: "https://gateway.test", checkoutOrigin: "https://gateway.test" },
+    { operatorId: "two", source: "https://other.test", checkoutOrigin: "https://other.test" },
+  ]));
+  let foreign = false;
+  vi.stubGlobal("fetch", async (url: URL) => Response.json({ offers: [{
+    ...offer, checkoutUrl: url.hostname === "other.test" && !foreign
+      ? "https://other.test/v1/checkout/orders" : offer.checkoutUrl,
+  }] }));
+  const app = new BazaarService(makeConfig()).getApp();
+  const first = await app.request("/discovery/offers");
+  expect((await first.json()).offers.map((row: { operatorId: string }) => row.operatorId)).toEqual(["one", "two"]);
+  foreign = true;
+  const second = await app.request("/discovery/offers");
+  expect(second.status).toBe(200);
+  expect(await second.json()).toMatchObject({ offers: [{ operatorId: "one" }], unavailableOperators: ["two"] });
+});
 
 describe("provider-quality HTTP surface", () => {
   it("requires internal authentication for observation writes", async () => {

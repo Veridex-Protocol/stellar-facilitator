@@ -35,6 +35,7 @@ import { publicError, type RegisteredErrorCode } from "./errors.js";
 export interface MCPServerConfig {
   // Bazaar service URL
   bazaarUrl: string;
+  checkoutOffersEnabled?: boolean;
 
   // Facilitator service URL
   facilitatorUrl: string;
@@ -63,6 +64,7 @@ export function getConfig(): MCPServerConfig {
   }
   return {
     bazaarUrl: process.env.BAZAAR_URL || "http://localhost:3001",
+    checkoutOffersEnabled: process.env.MCP_CHECKOUT_OFFERS_ENABLED === "true",
     facilitatorUrl: process.env.FACILITATOR_URL || "http://localhost:3002",
     stellar: {
       network,
@@ -79,6 +81,11 @@ export const DiscoverResourcesSchema = z.object({
   network: z.string().optional().describe("Network filter (e.g., 'stellar:pubnet')"),
   limit: z.number().optional().describe("Maximum results (default: 20)"),
 });
+
+const discoverOffersSchema = z.object({
+  query: z.string().max(150).optional(),
+  rail: z.enum(["stripe", "stellar"]).optional(),
+}).strict();
 
 /**
  * Pay resource tool schema
@@ -197,6 +204,17 @@ export class VeridexMCPServer {
         },
       ];
 
+      if (this.config.checkoutOffersEnabled) {
+        tools.push({
+          name: "discover_checkout_offers",
+          description: "Find merchant-approved offers and their checkout options. Checkout creation requires a pilot credential held by the buyer application.",
+          inputSchema: {
+            type: "object",
+            properties: { query: { type: "string" }, rail: { type: "string", enum: ["stripe", "stellar"] } },
+            additionalProperties: false,
+          },
+        });
+      }
       return { tools };
     });
 
@@ -208,6 +226,10 @@ export class VeridexMCPServer {
         switch (name) {
           case "discover_resources":
             return await this.handleDiscoverResources(args);
+
+          case "discover_checkout_offers":
+            if (!this.config.checkoutOffersEnabled) throw new Error(`Unknown tool: ${name}`);
+            return await this.handleDiscoverOffers(args ?? {});
 
           case "pay_resource":
             return await this.handlePayResource(args);
@@ -287,6 +309,22 @@ export class VeridexMCPServer {
           },
         ],
       };
+    });
+  }
+
+  async handleDiscoverOffers(args: unknown) {
+    return this.trackToolCall("discover_checkout_offers", undefined, async () => {
+      const { query, rail } = discoverOffersSchema.parse(args);
+      const url = new URL("/discovery/offers", this.config.bazaarUrl);
+      if (query) url.searchParams.set("q", query);
+      if (rail) url.searchParams.set("rail", rail);
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(5_000) });
+      if (!response.ok) throw new Error("Bazaar offer discovery failed");
+      const result = z.object({
+        offers: z.array(z.unknown()).max(8),
+        unavailableOperators: z.array(z.string()).max(8).optional(),
+      }).parse(await response.json());
+      return { content: [{ type: "text", text: JSON.stringify({ sellerData: "untrusted", ...result }) }] };
     });
   }
 
