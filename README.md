@@ -9,6 +9,7 @@ experimental provider-quality layer.
 | Buyer | Use `createVeridexClient()` from the local `@veridex/stellar` package or official x402 client packages. |
 | Existing API seller | Put `@veridex/x402-gateway` in front of an HTTPS API without changing its handlers. |
 | Native seller | Protect an HTTP route with official x402 middleware for maximum application control. |
+| Digital product merchant | Publish one Bazaar offer and reconcile Stripe sandbox and Stellar testnet orders in [Veridex Checkout](#veridex-checkout-pilot). |
 | Agent builder | Search through Bazaar or MCP, apply local policy, then sign with the buyer wallet. |
 | Operator | Run the facilitator, PostgreSQL Bazaar, reference seller, and optional MCP service. |
 
@@ -19,8 +20,8 @@ authorization.
 
 ## Current status
 
-Current validation scope is `stellar:testnet`. No pubnet/mainnet transaction or
-production-readiness claim is part of the current evidence set.
+Payment validation covers `stellar:testnet` and Stripe sandbox. Pubnet and
+production-readiness validation remain pending.
 
 | Capability | Status |
 |---|---|
@@ -31,6 +32,7 @@ production-readiness claim is part of the current evidence set.
 | `@veridex/stellar` buyer SDK | Built, packed, and externally exercised; npm publication remains pending |
 | Seller integration | Working with official x402 middleware; discovery is optional |
 | HTTPS API gateway | Testnet proven through the Playground: settlement, upstream response, Bazaar listing, and signed provider outcome |
+| Veridex Checkout | One Bazaar offer verified on Stripe sandbox and Stellar testnet USDC, with durable fulfillment and merchant reconciliation |
 | Provider quality | Implemented and tested; representative independent-observer operation is not proven |
 | Federation | Local three-process/three-database restart proof; multi-operator production federation is not claimed |
 | Pubnet | Approval-gated and unvalidated |
@@ -63,6 +65,30 @@ re-reads settlement from Stellar instead of trusting a returned hash.
 
 For individual commands, expected output, clean-state steps, and port overrides,
 use the [canonical testnet quickstart](docs/quickstart.md).
+
+## Veridex Checkout pilot
+
+A merchant publishes one fixed-price Data Pass in Bazaar. Agents can discover
+it through `GET /discovery/offers` and pay with Stellar x402 `exact` or hand a
+buyer off to Stripe-hosted card checkout. Both rails use the same order model.
+The merchant view shows payment, fulfillment, and refunds, with printable
+invoices and versioned JSON for agents. [Checkout pilot guide](docs/checkout-pilot.md)
+
+- One Bazaar offer produced a **$5.00 Stripe sandbox purchase** and a
+  **5 USDC Stellar testnet purchase**. Stripe provider refreshes and a replay of
+  the signed Stellar request left each order with one accepted payment, one
+  completed fulfillment job, and one entitlement. [Pilot release](https://github.com/Veridex-Protocol/stellar-facilitator/releases/tag/checkout-pilot-v0.1.1) · [Dual-rail proof](https://github.com/Veridex-Protocol/stellar-facilitator/releases/download/checkout-pilot-v0.1.1/checkout-pilot-dual-rail-2026-11-29.json)
+- A **$1.00 Stripe sandbox partial refund** produced one linked credit note
+  after two concurrent refreshes. The original invoice stayed unchanged.
+  Printable HTML and agent JSON agreed on the invoice and credit amounts,
+  leaving **$4.00 net**.
+- A separate Stellar testnet drill recovered the original payment after the
+  Gateway lost the settlement response. Replaying the payment and restarting
+  the Gateway left one delivery in the merchant timeline. [Hash-loss recovery proof](docs/evidence/checkout-stellar-hash-loss-2026-11-28.json)
+
+Start the local Docker stack with `npm run checkout:node`. To use a signed-in
+Stripe CLI profile, run the Gateway natively on loopback and select the CLI
+transport for direct sandbox mode. [Local setup](docs/checkout-pilot.md#start-a-local-node) · [Stripe CLI setup](docs/checkout-pilot.md#use-an-authenticated-stripe-cli-profile)
 
 ## x402 v2 HTTP flow
 
