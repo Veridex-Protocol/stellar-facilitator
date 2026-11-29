@@ -5,7 +5,8 @@ import { createInterface } from "node:readline";
 
 const key = process.env.CHECKOUT_STRIPE_SECRET_KEY;
 const mode = process.env.CHECKOUT_STRIPE_MODE;
-if (!/^(sk|rk)_test_[A-Za-z0-9]+$/.test(key ?? "") || !["direct", "connect"].includes(mode)) {
+const cli = process.env.CHECKOUT_STRIPE_TRANSPORT === "cli";
+if (cli ? mode !== "direct" : (!/^(sk|rk)_test_[A-Za-z0-9]+$/.test(key ?? "") || !["direct", "connect"].includes(mode))) {
   throw new Error("Configure a test Stripe API key and direct or connect mode in .env.checkout.local");
 }
 const origin = new URL(process.env.CHECKOUT_BASE_URL ?? "http://localhost:3005");
@@ -14,11 +15,12 @@ if (!["localhost", "127.0.0.1"].includes(origin.hostname) || origin.username || 
 }
 const destination = new URL("/v1/checkout/stripe/webhook", origin);
 const forward = mode === "direct" ? "--forward-to" : "--forward-connect-to";
+const { STRIPE_API_KEY: ignored, ...env } = process.env;
 const child = spawn("stripe", [
   "--color", "off", "listen", "--events", "checkout.session.completed,checkout.session.expired",
   forward, destination.href,
 ], {
-  env: { ...process.env, STRIPE_API_KEY: key, STRIPE_NO_AUTO_UPDATE: "1" },
+  env: { ...env, ...(cli ? {} : { STRIPE_API_KEY: key }), STRIPE_NO_AUTO_UPDATE: "1" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let stored;

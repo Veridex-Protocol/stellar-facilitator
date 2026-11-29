@@ -16,7 +16,7 @@ const seller = Keypair.random().publicKey();
 const payer = Keypair.random().publicKey();
 const sessionId = "cs_test_example123";
 const stripeAccount = "acct_merchant123";
-const config = checkoutConfig({
+const checkoutEnv = {
   CHECKOUT_BASE_URL: baseUrl,
   CHECKOUT_PILOT_TOKEN: "pilot".repeat(8),
   CHECKOUT_MERCHANT_TOKEN: "merchant".repeat(8),
@@ -26,7 +26,8 @@ const config = checkoutConfig({
   CHECKOUT_STRIPE_ACCOUNT: stripeAccount,
   CHECKOUT_STRIPE_SECRET_KEY: "sk_test_fixture",
   CHECKOUT_STRIPE_WEBHOOK_SECRET: "whsec_fixture",
-});
+};
+const config = checkoutConfig(checkoutEnv);
 const scope = "/v1/checkout";
 const json = { "Content-Type": "application/json" };
 const access = (token: string) => ({ Authorization: "Bearer " + token });
@@ -37,6 +38,7 @@ const sessionFixture = {
   id: sessionId, livemode: false, mode: "payment", status: "open",
   url: "https://checkout.stripe.com/c/pay/cs_test_example123",
   amount_total: 500, currency: "usd", client_reference_id: "", expires_at: 0,
+  payment_method_types: ["card"],
   metadata: { veridex_attempt: "" }, payment_status: "unpaid",
   payment_intent: undefined as unknown,
 };
@@ -46,6 +48,8 @@ const stripeFetch = vi.fn<typeof fetch>(async (input, init) => {
   expect(new Headers(init?.headers).get("Stripe-Account")).toBe(stripeAccount);
   if (init?.method === "POST") {
     const form = new URLSearchParams(String(init.body));
+    expect(form.get("allowed_payment_method_types[0]")).toBe("card");
+    expect(form.has("payment_method_types[0]")).toBe(false);
     sessionFixture.expires_at = Number(form.get("expires_at"));
     sessionFixture.metadata.veridex_attempt = form.get("metadata[veridex_attempt]")!;
     sessionFixture.client_reference_id = form.get("client_reference_id")!;
@@ -72,6 +76,20 @@ const resourceServer = new x402ResourceServer({
   verify: async () => ({ isValid: true, payer }),
   settle,
 }).register("stellar:testnet", new ExactStellarScheme());
+
+it("accepts a signed-in CLI profile only for a direct loopback sandbox", () => {
+  const env = {
+    ...checkoutEnv,
+    CHECKOUT_BASE_URL: "http://127.0.0.1:3005",
+    CHECKOUT_STRIPE_MODE: "direct",
+    CHECKOUT_STRIPE_TRANSPORT: "cli",
+    CHECKOUT_STRIPE_SECRET_KEY: "",
+  };
+  expect(checkoutConfig(env).stripe).toMatchObject({ account: stripeAccount, transport: "cli" });
+  expect(checkoutConfig(env).stripe?.key).toBeUndefined();
+  expect(() => checkoutConfig({ ...env, CHECKOUT_BASE_URL: baseUrl })).toThrow(/loopback/);
+  expect(() => checkoutConfig({ ...env, CHECKOUT_STRIPE_MODE: "connect" })).toThrow(/direct/);
+});
 
 it("verifies a direct sandbox account before creating checkout without a Connect header", async () => {
   const calls: string[] = [];
