@@ -4,11 +4,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { rpc } from "@stellar/stellar-sdk";
-import { x402Client } from "@x402/core/client";
-import { wrapFetchWithPayment } from "@x402/fetch";
-import { createEd25519Signer, USDC_TESTNET_ADDRESS } from "@x402/stellar";
-import { ExactStellarScheme } from "@x402/stellar/exact/client";
+import { checkStellarTerms, replayStellar, submitStellar, verifyStellarTransaction } from "../dist/checkout-stellar.js";
 
 const env = process.env;
 const flags = process.argv.slice(2);
@@ -17,7 +13,6 @@ const gateway = new URL(env.CHECKOUT_BASE_URL ?? "http://localhost:3005").origin
 const bazaar = new URL(env.CHECKOUT_PROOF_BAZAAR_URL ?? "http://localhost:3001").origin;
 const pilot = required("CHECKOUT_PILOT_TOKEN");
 const merchant = required("CHECKOUT_MERCHANT_TOKEN");
-const horizon = new rpc.Server("https://soroban-testnet.stellar.org", { timeout: 10 });
 const offerList = await read(bazaar + "/discovery/offers?q=pass");
 const matches = offerList.offers.filter((offer) => new URL(offer.checkoutUrl).origin === gateway &&
   offer.offerId === "data-pass" && offer.environment === "test");
@@ -37,41 +32,18 @@ for (const rail of rails) {
       console.error(handoff.checkoutUrl);
     }
 
-    let replay;
+    let signature;
     if (rail === "stellar") {
-      const terms = initial.quote.options.stellar;
-      assert.equal(terms.network, "stellar:testnet");
-      assert.equal(terms.asset, USDC_TESTNET_ADDRESS);
-      assert.equal(terms.payTo, env.CHECKOUT_SELLER_ADDRESS || required("SELLER_ADDRESS"));
-      const max = BigInt(env.CHECKOUT_PROOF_MAX_USDC_ATOMIC ?? "50000000");
-      assert(BigInt(terms.amount) > 0n && BigInt(terms.amount) <= max, "Offer exceeds the testnet proof spending cap");
-      const client = new x402Client().register("stellar:testnet",
-        new ExactStellarScheme(createEd25519Signer(required("BUYER_SECRET_KEY"), "stellar:testnet")),
-      ).registerPolicy((_version, requirements) => requirements.filter((entry) =>
-        entry.network === terms.network && entry.scheme === "exact" && entry.asset === terms.asset &&
-        entry.payTo === terms.payTo && entry.amount === terms.amount));
-      const payingFetch = wrapFetchWithPayment((input, init) => {
-        const request = new Request(input, { ...init, redirect: "error", signal: AbortSignal.timeout(100_000) });
-        if (request.headers.has("PAYMENT-SIGNATURE")) replay = request.clone();
-        return fetch(request);
-      }, client);
-      let response;
-      try {
-        response = await payingFetch(initial.attempt.paymentUrl, { headers: auth(initial.buyerToken) });
-      } catch (error) {
-        if (!replay) throw new Error("Stellar authorization could not be constructed: " + error.message);
-      }
-      if (response) assert([200, 202].includes(response.status), "Stellar payment route returned HTTP " + response.status);
-      assert(replay, "The stock client did not submit a Stellar authorization");
+      checkStellarTerms(initial.quote.options.stellar, env.CHECKOUT_SELLER_ADDRESS || required("SELLER_ADDRESS"),
+        env.CHECKOUT_PROOF_MAX_USDC_ATOMIC ?? "50000000");
+      signature = await submitStellar(initial, required("BUYER_SECRET_KEY"));
     }
 
     const fulfilled = await waitForDelivery(initial);
     const proof = fulfilled.payments[0];
     if (rail === "stellar") {
-      assert(/^[0-9a-f]{64}$/.test(proof.reference), "Stellar payment reference must be a hash");
-      const status = await horizon.getTransaction(proof.reference);
-      assert.equal(status.status, rpc.Api.GetTransactionStatus.SUCCESS);
-      const retry = await fetch(replay);
+      await verifyStellarTransaction(proof.reference);
+      const retry = await replayStellar(initial, signature);
       assert.equal(retry.status, 200);
     } else {
       // Re-read verified provider state using the merchant endpoint. This is

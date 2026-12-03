@@ -68,6 +68,9 @@ use the [canonical testnet quickstart](docs/quickstart.md).
 
 ## Veridex Checkout pilot
 
+Start with the [Stellar testnet Checkout quickstart](docs/checkout-quickstart.md)
+to publish an offer as a merchant and pay from a separate buyer wallet.
+
 A merchant publishes one fixed-price Data Pass in Bazaar. Agents can discover
 it through `GET /discovery/offers` and pay with Stellar x402 `exact` or hand a
 buyer off to Stripe-hosted card checkout. Both rails use the same order model.

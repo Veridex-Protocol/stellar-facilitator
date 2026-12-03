@@ -5,6 +5,9 @@ with Stellar x402 exact using testnet USDC, or use Stripe-hosted card checkout
 when the merchant configures a Stripe sandbox. The same Postgres order model
 handles both rails. Application secrets and order records stay with the operator.
 
+For separate merchant and buyer roles, start with the
+[Stellar testnet Checkout quickstart](checkout-quickstart.md).
+
 ## Start a local node
 
 From a clean clone with Node 22+ and Docker Compose 2.24.4+:
