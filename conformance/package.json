@@ -9,7 +9,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node src/harness.mjs"
+    "start": "node src/harness.mjs",
+    "checkout:build": "tsc --project tsconfig.checkout.json"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "16.4.0",
@@ -17,5 +18,9 @@
     "@x402/fetch": "2.21.0",
     "@x402/stellar": "2.21.0",
     "dotenv": "17.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "typescript": "5.9.3"
   }
 }
