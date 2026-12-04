@@ -14,7 +14,9 @@ import { ping } from "@libp2p/ping";
 import { identify } from "@libp2p/identify";
 import { noise } from "@libp2p/noise";
 import { mplex } from "@libp2p/mplex";
-import { gossipsub } from "@libp2p/gossipsub";
+import { gossipsub, StrictSign, TopicValidatorResult, type Message } from "@libp2p/gossipsub";
+import { peerIdFromString } from "@libp2p/peer-id";
+import { multiaddr } from "@multiformats/multiaddr";
 import { Keypair } from "@stellar/stellar-sdk";
 import { fromString as uint8ArrayFromString } from "uint8arrays/from-string";
 import { toString as uint8ArrayToString } from "uint8arrays/to-string";
@@ -37,6 +39,10 @@ import {
 } from "./types.js";
 import { CatalogDeltaSchema, type CatalogDeltaInput } from "./types.js";
 import { verifyCatalogDelta } from "./catalog-delta.js";
+import { loadPeerIdentity } from "./identity.js";
+import {
+  MAX_OPERATOR_MESSAGE_BYTES, OPERATOR_TOPIC, OperatorDirectory, operatorAnnouncement, readOperatorAnnouncement,
+} from "./operator-directory.js";
 
 /**
  * P2P Node for Bazaar Discovery Mesh
@@ -78,6 +84,10 @@ export class P2PNode {
 
   // Cleanup interval
   private cleanupInterval: NodeJS.Timeout | null = null;
+  private bootstrapInterval?: NodeJS.Timeout;
+  private operatorInterval?: NodeJS.Timeout;
+  private dialingBootstrap = false;
+  private readonly operators = new OperatorDirectory();
 
   constructor(config: P2PNodeConfig) {
     this.config = { ...DEFAULT_P2P_CONFIG, ...config };
@@ -91,8 +101,11 @@ export class P2PNode {
 
     // Create libp2p node with TCP transport, Noise encryption, and Mplex muxing
     this.libp2p = await createLibp2p({
+      start: false,
+      privateKey: this.config.identityFile ? await loadPeerIdentity(this.config.identityFile) : undefined,
       addresses: {
         listen: this.config.listenAddrs,
+        announce: this.config.announceAddrs,
       },
       transports: [tcp(), webSockets()],
       connectionEncrypters: [noise()],
@@ -102,6 +115,7 @@ export class P2PNode {
         ping: ping(),
         dht: kadDHT(),
         pubsub: gossipsub({
+          globalSignaturePolicy: StrictSign,
           emitSelf: false, // Don't receive our own messages
           allowPublishToZeroTopicPeers: true, // Allow publishing when no peers (for testing)
           scoreThresholds: {
@@ -113,6 +127,8 @@ export class P2PNode {
         }) as any,
       },
     });
+    this.libp2p.services.pubsub.topicValidators.set(OPERATOR_TOPIC, (_peer: unknown, message: Message) =>
+      this.decodeOperator(message) ? TopicValidatorResult.Accept : TopicValidatorResult.Reject);
 
     await this.libp2p.start();
 
@@ -127,6 +143,7 @@ export class P2PNode {
     // Subscribe to both liveness announcements and signed catalog snapshots.
     this.libp2p.services.pubsub.subscribe(BAZAAR_ANNOUNCE_TOPIC);
     this.libp2p.services.pubsub.subscribe(BAZAAR_CATALOG_DELTA_TOPIC);
+    this.libp2p.services.pubsub.subscribe(OPERATOR_TOPIC);
     console.log(`[P2P Node] Subscribed to topics: ${BAZAAR_ANNOUNCE_TOPIC}, ${BAZAAR_CATALOG_DELTA_TOPIC}`);
 
     // Set up message handler
@@ -140,7 +157,13 @@ export class P2PNode {
 
     // Connect to bootstrap peers if configured
     if (this.config.bootstrapPeers && this.config.bootstrapPeers.length > 0) {
-      await this.connectToBootstrapPeers();
+      void this.connectToBootstrapPeers();
+      this.bootstrapInterval = setInterval(() => void this.connectToBootstrapPeers(), 15_000);
+    }
+
+    if (this.config.operatorEndpoints) {
+      void this.publishOperator();
+      this.operatorInterval = setInterval(() => void this.publishOperator(), this.config.heartbeatIntervalMs);
     }
 
     // Start cleanup interval for seen messages cache
@@ -151,6 +174,8 @@ export class P2PNode {
    * Stop the P2P node and clean up resources
    */
   async stop(): Promise<void> {
+    clearInterval(this.bootstrapInterval);
+    clearInterval(this.operatorInterval);
     if (this.cleanupInterval) {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
@@ -267,6 +292,42 @@ export class P2PNode {
     return this.stats.peerId;
   }
 
+  getNodeInfo() {
+    const peerId = this.getPeerId();
+    return {
+      peerId: peerId || null,
+      bootstrapAddresses: peerId ? (this.config.announceAddrs ?? []).map((address) => address + "/p2p/" + peerId) : [],
+      operator: this.operators.localRecord(),
+    };
+  }
+
+  listOperators() {
+    return this.operators.list();
+  }
+
+  private async publishOperator() {
+    if (!this.libp2p || !this.config.operatorEndpoints) return;
+    const record = operatorAnnouncement(this.getPeerId(), this.config.operatorEndpoints);
+    this.operators.publishLocal(record);
+    try {
+      await this.libp2p.services.pubsub.publish(OPERATOR_TOPIC, uint8ArrayFromString(JSON.stringify(record)));
+      this.stats.messagesPublished++;
+    } catch (error) {
+      console.warn("[P2P Node] Could not publish operator announcement:", error);
+    }
+  }
+
+  private decodeOperator(message: Message) {
+    if (message.type !== "signed" || message.data.byteLength > MAX_OPERATOR_MESSAGE_BYTES) return;
+    const author = message.from.toString();
+    if (this.config.authorizedPeerIds && !this.config.authorizedPeerIds.includes(author)) return;
+    try {
+      return readOperatorAnnouncement(JSON.parse(uint8ArrayToString(message.data)), author);
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Handle incoming GossipSub message
    *
@@ -282,6 +343,12 @@ export class P2PNode {
     this.stats.messagesReceived++;
 
     try {
+      if (evt.detail.topic === OPERATOR_TOPIC) {
+        const record = this.decodeOperator(evt.detail);
+        if (record) this.operators.receive(record);
+        else this.stats.messagesSuppressed++;
+        return;
+      }
       const { data, from, topic } = evt.detail;
       const fromPeerId = from.toString();
 
@@ -518,19 +585,24 @@ export class P2PNode {
    * Connect to configured bootstrap peers
    */
   private async connectToBootstrapPeers(): Promise<void> {
-    if (!this.libp2p || !this.config.bootstrapPeers) return;
-
-    console.log(
-      `[P2P Node] Connecting to ${this.config.bootstrapPeers.length} bootstrap peers...`
-    );
-
-    for (const addr of this.config.bootstrapPeers) {
-      try {
-        await this.libp2p.dial(addr as any);
-        console.log(`[P2P Node] Connected to bootstrap peer: ${addr}`);
-      } catch (error) {
-        console.error(`[P2P Node] Failed to connect to ${addr}:`, error);
-      }
+    const node = this.libp2p;
+    if (!node || this.dialingBootstrap || !this.config.bootstrapPeers?.length) return;
+    this.dialingBootstrap = true;
+    try {
+      await Promise.all(this.config.bootstrapPeers.map(async (address) => {
+        try {
+          const target = multiaddr(address);
+          const component = target.getComponents().at(-1);
+          if (component?.name !== "p2p" || !component.value) throw new Error("Missing bootstrap peer ID");
+          const peer = peerIdFromString(component.value);
+          if (peer.toString() === this.getPeerId() || node.getConnections(peer).length) return;
+          await node.dial(target, { signal: AbortSignal.timeout(8_000) });
+        } catch (error) {
+          console.warn(`[P2P Node] Bootstrap dial failed for ${address}:`, error instanceof Error ? error.message : error);
+        }
+      }));
+    } finally {
+      this.dialingBootstrap = false;
     }
   }
 

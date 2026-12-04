@@ -4,10 +4,9 @@ info:
   version: 0.3.0
   description: >
     Veridex-specific catalog and discovery API for x402 resources on Stellar.
-    Its response shape is an implementation API, not an x402 core type. Every listing names a
-    settlement that this service confirms on Horizon itself before listing
-    anything, so an entry is auditable by a third party from its transaction
-    hash alone.
+    Resource listings name a settlement that this service confirms on Horizon.
+    The operator directory carries self-advertised service origins from the
+    peer mesh. Its records convey discovery information.
   license: { name: Apache-2.0, url: 'https://www.apache.org/licenses/LICENSE-2.0' }
 
 servers:
@@ -25,6 +24,47 @@ tags:
     description: Health and statistics
 
 paths:
+  /discovery/node:
+    get:
+      tags: [discovery, mesh]
+      summary: Read this Bazaar's peer identity and bootstrap addresses
+      responses:
+        '200':
+          description: The local node and its configured operator advertisement
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [peerId, bootstrapAddresses, operator]
+                properties:
+                  peerId: { type: string, nullable: true }
+                  bootstrapAddresses:
+                    type: array
+                    items: { type: string }
+                    description: Public dial multiaddresses including the peer ID
+                  operator:
+                    oneOf:
+                      - $ref: '#/components/schemas/OperatorRecord'
+                      - { type: object, nullable: true, enum: [null] }
+
+  /discovery/operators:
+    get:
+      tags: [discovery, mesh]
+      summary: List fresh facilitator and Bazaar operator advertisements
+      responses:
+        '200':
+          description: The current node's bounded view of the operator directory
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operators]
+                properties:
+                  operators:
+                    type: array
+                    maxItems: 257
+                    items: { $ref: '#/components/schemas/OperatorRecord' }
+
   /discovery/search:
     get:
       tags: [discovery]
@@ -358,6 +398,19 @@ components:
       schema: { type: string }
 
   schemas:
+    OperatorRecord:
+      type: object
+      required: [version, network, peerId, issuedAt, expiresAt, bazaarUrl, facilitatorUrl, verification]
+      properties:
+        version: { type: integer, enum: [1] }
+        network: { type: string, enum: ['stellar:testnet'] }
+        peerId: { type: string }
+        issuedAt: { type: integer, format: int64, description: Unix time in milliseconds }
+        expiresAt: { type: integer, format: int64, description: Unix time in milliseconds }
+        bazaarUrl: { type: string, format: uri, description: Self-advertised HTTPS Bazaar origin }
+        facilitatorUrl: { type: string, format: uri, description: Self-advertised HTTPS facilitator origin }
+        verification: { type: string, enum: [local, gossip-signed], description: Indicates the origin of the record }
+
     SearchResponse:
       type: object
       required: [results, total, limit, offset, partialResults]

@@ -241,6 +241,9 @@ export interface P2PNodeConfig {
   // Network configuration
   listenAddrs: string[]; // e.g., ["/ip4/0.0.0.0/tcp/4001"]
   bootstrapPeers?: string[]; // Multiaddr strings of bootstrap nodes
+  announceAddrs?: string[]; // Public dial addresses without a peer ID
+  identityFile?: string; // Persistent transport key, separate from Stellar keys
+  operatorEndpoints?: import("./operator-directory.js").OperatorEndpoints;
 
   // Gossip configuration
   heartbeatIntervalMs: number; // Default: 30000 (30 seconds)

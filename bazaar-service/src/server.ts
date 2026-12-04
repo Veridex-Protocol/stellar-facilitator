@@ -36,6 +36,7 @@ import { buildProviderAggregate } from "./provider-quality/aggregator.js";
 import { createBazaarMetrics, type BazaarMetrics } from "./metrics.js";
 import { publicError, type RegisteredErrorCode } from "./errors.js";
 import { checkoutOperators, discoverCheckoutOffers } from "./checkout-offers.js";
+import { operatorEndpoints } from "./p2p/operator-directory.js";
 
 /**
  * Bazaar Service configuration
@@ -134,9 +135,10 @@ export function getDefaultConfig(): BazaarServiceConfig {
       listenAddrs: (process.env.P2P_LISTEN_ADDRS || "/ip4/0.0.0.0/tcp/4001,/ip4/0.0.0.0/tcp/4002/ws")
         .split(",")
         .map((a) => a.trim()),
-      bootstrapPeers: process.env.P2P_BOOTSTRAP_PEERS
-        ? process.env.P2P_BOOTSTRAP_PEERS.split(",").map((a) => a.trim())
-        : [],
+      bootstrapPeers: parseCsv(process.env.P2P_BOOTSTRAP_PEERS),
+      announceAddrs: parseCsv(process.env.P2P_ANNOUNCE_ADDRS),
+      identityFile: process.env.P2P_IDENTITY_FILE || undefined,
+      operatorEndpoints: operatorEndpoints(process.env.OPERATOR_BAZAAR_URL, process.env.OPERATOR_FACILITATOR_URL),
       heartbeatIntervalMs: 30_000,
       maxMissedHeartbeats: 3,
       authorizedPeerIds: process.env.P2P_AUTHORIZED_PEER_IDS
@@ -391,6 +393,15 @@ export class BazaarService {
    * Setup HTTP routes
    */
   private setupRoutes(): void {
+    this.app.get("/discovery/node", (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json(this.p2pNode.getNodeInfo());
+    });
+    this.app.get("/discovery/operators", (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ operators: this.p2pNode.listOperators() });
+    });
+
     const operators = checkoutOperators(process.env);
     if (operators.length) {
       this.app.get("/discovery/offers", async (c) => {
@@ -433,6 +444,8 @@ export class BazaarService {
         endpoints: [
           { method: "GET", path: "/discovery/search", price: null, description: "Hybrid catalog search. Free." },
           { method: "GET", path: "/discovery/resources", price: null, description: "List catalog entries. Free." },
+          { method: "GET", path: "/discovery/node", price: null, description: "Read the local peer ID and bootstrap addresses. Free." },
+          { method: "GET", path: "/discovery/operators", price: null, description: "List operator advertisements from the peer mesh. Free." },
         ],
       });
     });

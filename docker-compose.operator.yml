@@ -1,0 +1,61 @@
+# Testnet operator overlay. HTTP backends are available on loopback for administration.
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?run npm run setup}
+    restart: unless-stopped
+
+  bazaar:
+    ports: !override
+      - "127.0.0.1:${BAZAAR_HOST_PORT:-3001}:3001"
+      - "${BAZAAR_P2P_HOST_PORT:-4001}:4001"
+    volumes:
+      - bazaar-peer-identity:/var/lib/veridex/peer
+    environment:
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?run npm run setup}
+      BAZAAR_BASE_URL: https://${OPERATOR_BAZAAR_DOMAIN:?set the Bazaar domain}
+      OPERATOR_BAZAAR_URL: https://${OPERATOR_BAZAAR_DOMAIN:?set the Bazaar domain}
+      OPERATOR_FACILITATOR_URL: https://${OPERATOR_FACILITATOR_DOMAIN:?set the facilitator domain}
+      P2P_LISTEN_ADDRS: /ip4/0.0.0.0/tcp/4001
+      P2P_ANNOUNCE_ADDRS: /dns4/${OPERATOR_P2P_HOST:-${OPERATOR_BAZAAR_DOMAIN}}/tcp/${BAZAAR_P2P_HOST_PORT:-4001}
+      P2P_BOOTSTRAP_PEERS: ${P2P_BOOTSTRAP_PEERS:-}
+      P2P_AUTHORIZED_PEER_IDS: ${P2P_AUTHORIZED_PEER_IDS:-}
+      P2P_IDENTITY_FILE: /var/lib/veridex/peer/identity
+      P2P_AUTHORIZED_HEARTBEAT_SIGNERS: ${P2P_AUTHORIZED_HEARTBEAT_SIGNERS:-}
+      P2P_AUTHORIZED_CATALOG_SIGNERS: ${P2P_AUTHORIZED_CATALOG_SIGNERS:-}
+      PROVIDER_AGGREGATE_ISSUER_SECRET_KEY: ${OPERATOR_AGGREGATE_ISSUER_SECRET_KEY:-}
+      PROVIDER_AGGREGATE_AUTHORIZED_ISSUERS: ${PROVIDER_AGGREGATE_AUTHORIZED_ISSUERS:-}
+    restart: unless-stopped
+
+  facilitator:
+    ports: !override
+      - "127.0.0.1:${FACILITATOR_HOST_PORT:-3002}:3002"
+    environment:
+      BASE_URL: https://${OPERATOR_FACILITATOR_DOMAIN:?set the facilitator domain}
+      UPTO_ESCROW_CONTRACT_ID_TESTNET: ""
+    restart: unless-stopped
+
+  operator-tls:
+    image: caddy:2.11.9-alpine
+    profiles: ["tls"]
+    environment:
+      OPERATOR_BAZAAR_DOMAIN: ${OPERATOR_BAZAAR_DOMAIN:?set the Bazaar domain}
+      OPERATOR_FACILITATOR_DOMAIN: ${OPERATOR_FACILITATOR_DOMAIN:?set the facilitator domain}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile.operator:/etc/caddy/Caddyfile:ro
+      - operator-tls-data:/data
+      - operator-tls-config:/config
+    depends_on:
+      bazaar:
+        condition: service_healthy
+      facilitator:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  bazaar-peer-identity:
+  operator-tls-data:
+  operator-tls-config:

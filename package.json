@@ -22,6 +22,7 @@
     "conformance": "npm --prefix conformance start",
     "checkout:prepare:usdc": "node --env-file=.env scripts/prepare-checkout-usdc.mjs",
     "checkout:node": "sh scripts/checkout-node.sh",
+    "operator:node": "sh scripts/operator-node.sh",
     "checkout:buyer:wallet": "node --env-file-if-exists=.env.checkout.buyer.local scripts/prepare-checkout-usdc.mjs --new-buyer",
     "checkout:build": "npm --prefix conformance run checkout:build --silent",
     "checkout:buyer": "npm run checkout:build --silent && node --env-file-if-exists=.env.checkout.buyer.local conformance/dist/checkout-quickstart.js buyer",

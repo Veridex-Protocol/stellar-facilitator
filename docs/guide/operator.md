@@ -6,6 +6,10 @@ What you end up with is a running facilitator and catalog, together with the che
 
 ## 1. Run it
 
+To advertise a self-hosted Bazaar and facilitator to peers, use the
+[operator network deployment](../operator-network.md). The commands below
+start the local integration stack.
+
 ```bash
 git clone https://github.com/Veridex-Protocol/stellar-facilitator.git
 cd stellar-facilitator

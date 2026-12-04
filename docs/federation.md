@@ -3,6 +3,10 @@
 **Current status: locally process-proven, not multi-operator proven.** Production
 federation is not claimed.
 
+Operators can host their own facilitator and join a mesh using the
+[operator network guide](operator-network.md). Operator announcements carry
+service origins on a separate topic from seller-signed catalog deltas.
+
 ## Trust model
 
 - libp2p peer ID is transport identity.
