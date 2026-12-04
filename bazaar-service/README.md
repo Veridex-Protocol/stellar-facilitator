@@ -55,6 +55,8 @@ gateway URL and quarantines unexpected term changes asynchronously.
 | `GET` | `/discovery/search` | Natural language hybrid search with RRF ranking and filters | Public |
 | `GET` | `/discovery/resources` | Paginated catalog listing with filter queries | Public |
 | `POST` | `/announce` | Publish signed announcement to the P2P GossipSub mesh | Bearer Token |
+| `GET` | `/discovery/node` | Local peer ID, public bootstrap addresses, and operator record | Public |
+| `GET` | `/discovery/operators` | Fresh local and peer-signed operator records | Public |
 | `POST` | `/catalog/ingest` | Internal ingestion endpoint called by facilitator upon settlement | Bearer Token |
 | `GET` | `/.well-known/x402` | Capability Descriptor (`x402ccd/0`) | Public |
 | `GET` | `/health` | Database and P2P peer connectivity health check | Public |
@@ -94,6 +96,9 @@ gateway URL and quarantines unexpected term changes asynchronously.
 | `DATABASE_PASSWORD` | Database password | `""` |
 | `P2P_LISTEN_ADDRS` | libp2p listen multiaddresses | `/ip4/0.0.0.0/tcp/4001` |
 | `P2P_BOOTSTRAP_PEERS` | Comma-separated bootstrap multiaddresses | `""` |
+| `P2P_ANNOUNCE_ADDRS` | Public transport multiaddresses without the local peer ID | `""` |
+| `P2P_IDENTITY_FILE` | Persistent libp2p key file created on first start | Ephemeral peer identity |
+| `OPERATOR_BAZAAR_URL`, `OPERATOR_FACILITATOR_URL` | Public HTTPS origins advertised on the operator mesh | Opt-in |
 | `BAZAAR_INTERNAL_TOKEN` | Shared secret for catalog and in-band provider observation writes | Required |
 | `PROVIDER_QUALITY_AUTHORIZED_SIGNERS` | Comma-separated in-band observation signers | Optional |
 | `PROVIDER_OBSERVER_TOKEN` | Separate bearer credential for independent observations; at least 24 characters | Disabled |

@@ -5,6 +5,9 @@ pubnet or production deployment recipe. Production HA, TLS, backups, external
 monitoring, alerts, and independent security review remain operator release
 gates.
 
+For a self-hosted node with public TLS, a stable peer identity, and bootstrap
+peers, follow the [operator network guide](operator-network.md).
+
 ## Current tested deployment
 
 Requirements:

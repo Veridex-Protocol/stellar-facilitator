@@ -1,0 +1,32 @@
+{$OPERATOR_BAZAAR_DOMAIN} {
+	@discovery {
+		method GET HEAD OPTIONS
+		path /.well-known/x402 /discovery/node /discovery/operators /discovery/resources /discovery/search /discovery/offers
+	}
+	handle @discovery {
+		reverse_proxy bazaar:3001
+	}
+	handle {
+		respond 404
+	}
+}
+
+{$OPERATOR_FACILITATOR_DOMAIN} {
+	@capabilities {
+		method GET HEAD OPTIONS
+		path /.well-known/x402 /supported /ready
+	}
+	handle @capabilities {
+		reverse_proxy facilitator:3002
+	}
+	@payments {
+		method POST OPTIONS
+		path /verify /settle
+	}
+	handle @payments {
+		reverse_proxy facilitator:3002
+	}
+	handle {
+		respond 404
+	}
+}

@@ -11,7 +11,7 @@ experimental provider-quality layer.
 | Native seller | Protect an HTTP route with official x402 middleware for maximum application control. |
 | Digital product merchant | Publish one Bazaar offer and reconcile Stripe sandbox and Stellar testnet orders in [Veridex Checkout](#veridex-checkout-pilot). |
 | Agent builder | Search through Bazaar or MCP, apply local policy, then sign with the buyer wallet. |
-| Operator | Run the facilitator, PostgreSQL Bazaar, reference seller, and optional MCP service. |
+| Operator | [Host a Bazaar and facilitator](docs/operator-network.md), then advertise your node to the peer network. |
 
 Payment authority, discovery recommendation, and provider-quality evidence are
 separate. Bazaar helps find resources; it cannot change a signed recipient,
@@ -213,6 +213,7 @@ interoperability is not claimed. See the
 
 - [Veridex Checkout pilot](docs/checkout-pilot.md)
 - [Quickstart](docs/quickstart.md)
+- [Self-hosting and operator discovery](docs/operator-network.md)
 - [Gateway](docs/gateway.md), [gateway quickstart](docs/gateway-quickstart.md),
   and [Developer Portal boundary](docs/developer-portal-integration.md)
 - [Developer guide index](docs/guide/README.md)
